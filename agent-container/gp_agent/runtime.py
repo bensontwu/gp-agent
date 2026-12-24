@@ -50,10 +50,14 @@ from .persona_mode import (
 from . import calendar_check, news, recap
 from .scheduling import ReminderScheduler, build_cron_nudge_prompt, interpret_cron_response
 from .google import OutgoingEmail
-from .tools import Permissions, TurnContext, build_tools
+from .tools import APPROVE, Permissions, TurnContext, build_tools
 from gp_privacy.vault import Redaction, VaultClient, privacy_note, redact_and_store
 
 logger = logging.getLogger("gp_agent.runtime")
+
+NOTHING_PREPARED = "⚠️ I didn't manage to prepare that, so there's nothing to approve yet. Please ask me again."
+RETRY_NOTE = ("\n\n[App check: your reply imitated a message to approve, but no tool was called, so nothing is "
+              "waiting. Call the tool now; the app shows the message itself.]")
 
 DEFAULT_SEARCH_QUERY = "the user's preferences, people, routines and ongoing plans"
 
@@ -207,13 +211,21 @@ class AgentRuntime:
                     write=self._writer(mode, now),
                 )
                 history = self._memory.recent_turns(user_id, session_id, self._history_turns)
-                response_text = self._agent.chat(
-                    system_prompt=system_prompt,
-                    history=history,
-                    message=message + mode_note + privacy_note(redactions) + now_hint(now),
-                    images=images,
-                    tools=build_tools(ctx),
-                )
+                prompt = message + mode_note + privacy_note(redactions) + now_hint(now)
+                for note in ("", RETRY_NOTE):
+                    response_text = self._agent.chat(
+                        system_prompt=system_prompt,
+                        history=history,
+                        message=prompt + note,
+                        images=images,
+                        tools=build_tools(ctx),
+                    )
+                    faked = APPROVE in response_text and not ctx.approval
+                    if not faked or ctx.actions:  # never repeat what a tool already did
+                        break
+                if faked:
+                    logger.warning("The reply imitated a message to approve")
+                    response_text = NOTHING_PREPARED
         except Exception:  # noqa: BLE001
             logger.exception("Agent failed to process the invocation")
             return error_envelope("AGENT_ERROR", "The assistant failed to process the request.")
@@ -257,7 +269,8 @@ class AgentRuntime:
                 session_id,
                 [
                     {"role": "USER", "content": message},
-                    {"role": "ASSISTANT", "content": "\n\n".join([response_text.strip(), *notices]).strip()},
+                    *({"role": "TOOL", "content": notice} for notice in notices),
+                    {"role": "ASSISTANT", "content": response_text.strip()},
                 ],
                 extract=not untrusted_turn,
             )

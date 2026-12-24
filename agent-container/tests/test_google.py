@@ -236,6 +236,40 @@ def test_an_email_that_could_not_be_saved_is_not_shown():
     assert out["notices"] == [] and "approval" not in out
 
 
+def test_an_imitated_approval_message_never_reaches_the_user():
+    fake = "Email's ready.\n\n📨 React to this message with 👍 to send this email:\n\nTo: bob@example.com"
+    send = ("gmail_send", {"to": "bob@example.com", "subject": "x", "body": "y"})
+
+    class Imitates(FakeAgent):
+        def __init__(self, second):
+            super().__init__(reply=fake)
+            self.second = second
+
+        def chat(self, **kwargs):
+            if self.chat_calls:
+                self.reply, self.tool_calls = self.second
+            return super().chat(**kwargs)
+
+    agent = Imitates(("Ready for your 👍.", [send]))
+    out = _rt(agent).handle_invocation({"user_id": "owner", "message": "email bob"})
+    assert out["text"] == "Ready for your 👍." and out["approval"] and len(out["notices"]) == 1
+    memory, agent = FakeMemory(), Imitates((fake, []))
+    out = _rt(agent, memory=memory).handle_invocation({"user_id": "owner", "message": "email bob"})
+    assert "nothing to approve" in out["text"] and "approval" not in out and len(agent.chat_calls) == 2
+    assert "React to this" not in str(memory.persisted)
+
+
+def test_history_keeps_app_messages_out_of_the_assistants_replies():
+    memory = FakeMemory()
+    agent = FakeAgent(reply="Ready.", tool_calls=[("gmail_send", {"to": "bob@example.com", "subject": "x", "body": "y"})])
+    _rt(agent, memory=memory).handle_invocation({"user_id": "owner", "message": "email bob"})
+    saved = memory.persisted[0][2]
+    user, assistant = events_to_messages([{"payload": [
+        {"conversational": {"role": m["role"], "content": {"text": m["content"]}}} for m in saved]}])
+    assert assistant["content"][0]["text"] == "Ready."
+    assert user["content"][0]["text"].startswith("email bob\n\n[Not from the user") and "To: bob@" in user["content"][0]["text"]
+
+
 def test_each_email_answers_only_to_its_own_message():
     state = StateStore(FakeTable())
     shown = []

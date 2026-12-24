@@ -483,7 +483,12 @@ class AgentMemory:
 
 
 def events_to_messages(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Convert newest-first events into oldest-first alternating messages."""
+    """Convert newest-first events into oldest-first alternating messages.
+
+    What the app showed (role TOOL) goes with the user's message: seen as part
+    of its own replies, the model writes such messages itself instead of
+    calling the tool.
+    """
     messages: list[dict[str, Any]] = []
     for event in reversed(events):
         for item in event.get("payload") or []:
@@ -492,8 +497,11 @@ def events_to_messages(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 conv = _blob_turn(item["blob"])
             if not conv:
                 continue
-            role = {"USER": "user", "ASSISTANT": "assistant"}.get(str(conv.get("role", "")).upper())
+            saved_role = str(conv.get("role", "")).upper()
+            role = {"USER": "user", "TOOL": "user", "ASSISTANT": "assistant"}.get(saved_role)
             text = ((conv.get("content") or {}).get("text") or "").strip()
+            if text and saved_role == "TOOL":
+                text = f"[Not from the user: the app showed them this, from a tool you called: {text}]"
             if not role or not text:
                 continue
             if messages and messages[-1]["role"] == role:

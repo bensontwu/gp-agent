@@ -577,6 +577,11 @@ def _when_text(start: datetime, end: datetime, all_day: bool) -> str:
     return text + ("" if end.date() == start.date() else f"{end:%a %b} {end.day}, ") + f"{end:%H:%M}"
 
 
+# Starts every message that waits for a 👍. The runtime looks for it to catch a
+# reply that only imitates one.
+APPROVE = "React to this message with 👍"
+
+
 def _await_approval(ctx: TurnContext, kind: str, data: dict[str, Any], notice: str) -> bool:
     """Store an action and show it: a 👍 on that very message runs it. False
     when this turn already has one."""
@@ -742,7 +747,7 @@ def build_google_tools(ctx: TurnContext) -> list[Any]:
                 return str(exc)
             if not _await_approval(
                     ctx, "gmail_send", email.to_dict(),
-                    "📨 React to this message with 👍 to send this email, or 👎 to cancel "
+                    f"📨 {APPROVE} to send this email, or 👎 to cancel "
                     "(expires in 1 hour):\n\n" + email.preview()):
                 return ONE_APPROVAL
             return ("Prepared. The exact email is shown below your reply, for the user to react to; "
@@ -891,7 +896,7 @@ def build_google_tools(ctx: TurnContext) -> list[Any]:
             if not _await_approval(
                     ctx, "calendar_change",
                     {"event_id": event["id"], "title": changes.get("summary", name), "changes": changes},
-                    "📅 React to this message with 👍 to make this change, or 👎 to cancel (expires in 1 hour):\n\n"
+                    f"📅 {APPROVE} to make this change, or 👎 to cancel (expires in 1 hour):\n\n"
                     f"{name}\nNow: {_when_text(old_start, old_end, old_all_day)}\n\nChange to\n" + "\n".join(lines)):
                 return ONE_APPROVAL
             return ("Prepared. The exact change is shown below your reply, for the user to react to; "
