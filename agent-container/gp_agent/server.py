@@ -26,11 +26,11 @@ from .config import (
     prompt_cache_enabled,
 )
 from .memory import AgentMemory
+from .news import NewsStore
 from .persona import load_base_persona
 from .persona_mode import mode_store_from_env
 from .runtime import AgentRuntime
 from .scheduling import ReminderScheduler
-from .news import NewsStore
 from .state import StateStore
 
 logger = logging.getLogger("gp_agent.server")

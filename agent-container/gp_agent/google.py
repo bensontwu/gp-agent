@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import base64
 import html
+import http.client
 import json
 import logging
 import re
@@ -56,6 +57,10 @@ DRIVE = "https://www.googleapis.com/drive/v3/files"
 
 class GoogleError(Exception):
     """A Google API call failed (message is safe to show the model)."""
+
+
+class NoAnswer(GoogleError):
+    """The request went out but no answer came back: it may have been done."""
 
 
 class NotConnected(Exception):
@@ -139,8 +144,10 @@ def _request(method: str, url: str, token: str, *, params=None, body=None, raw: 
         except Exception:  # noqa: BLE001
             pass
         raise GoogleError(f"Google returned {exc.code}: {detail[:200]}") from None
-    except (urllib.error.URLError, TimeoutError) as exc:
-        raise GoogleError(f"Google could not be reached ({type(exc).__name__}).") from None
+    except urllib.error.URLError:  # failed before the request was sent
+        raise GoogleError("Google could not be reached.") from None
+    except (OSError, http.client.HTTPException) as exc:
+        raise NoAnswer(f"Google didn't answer ({type(exc).__name__}).") from None
     if raw:
         return payload
     return json.loads(payload or b"{}")

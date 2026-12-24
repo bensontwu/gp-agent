@@ -1841,8 +1841,8 @@ Resources:
             - {Name: VAULT_ADMIN_FUNCTION, Value: !Ref VaultAdminFunction}
             - {Name: PENDING_DELETES_FILE, Value: /signal-data/relay-pending-deletes.json}
             - {Name: APPROVALS_FILE, Value: /signal-data/relay-approvals.json}
-          # Only for the pending-deletes file (revealed vault values to delete
-          # after a restart); the relay never touches signal-cli's own files.
+          # Only for the two files above, which must survive a restart; the relay
+          # never touches signal-cli's own files.
           MountPoints:
             - {SourceVolume: signal-data, ContainerPath: /signal-data}
           LogConfiguration:

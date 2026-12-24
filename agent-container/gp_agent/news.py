@@ -418,8 +418,8 @@ class Story:
     @property
     def rank(self) -> tuple[int, int, int, bool, datetime]:
         """Impact, then trusted outlets, then all outlets, then a preferred one, then newest."""
-        return (self.impact, len({i.source for i in self.items if i.trusted}), len({i.source for i in self.items}), any(i.preferred for i in self.items),
-                max(_newest(i) for i in self.items))
+        return (self.impact, len({i.source for i in self.items if i.trusted}), len({i.source for i in self.items}),
+                any(i.preferred for i in self.items), max(_newest(i) for i in self.items))
 
     @property
     def best(self) -> Item:
@@ -478,7 +478,8 @@ def build_grouping_prompt(items: list[Item], topics: list[dict[str, Any]], told:
         "2: routine or minor: one crime or accident, a statement, a meeting, a ranking, a forecast.\n"
         "1: trivia: a lottery win, a stunt, an odd fact.\n\n"
         "Reply with only a JSON array, where label is at most 8 words: "
-        '[{"items": [3, 17], "place": "...", "topics": [1, 2], "impact": 3, "label": "..."}]. If there is no news at all, reply [].'
+        '[{"items": [3, 17], "place": "...", "topics": [1, 2], "impact": 3, "label": "..."}]. '
+        "If there is no news at all, reply []."
     )
 
 
@@ -491,17 +492,30 @@ def _shares_words(item: Item, about: str) -> bool:
     return bool(words(f"{item.title} {item.summary}") & words(about))
 
 
-def parse_grouping(text: str, items: list[Item], topics: list[dict[str, Any]]) -> list[Story]:
-    """Raises ``ValueError`` when the reply isn't usable."""
-    match = re.search(r"\[.*\]", text or "", re.DOTALL)
+def json_array(text: str) -> list[Any]:
+    """The array in a model's reply. Raises ``ValueError`` when there is none."""
+    match = re.search(r"\[.*\]", text, re.DOTALL)
     if not match:
         raise ValueError("no JSON array in the reply")
+    return json.loads(match.group(0))
+
+
+def ask_twice(ask: Callable[[str], str], prompt: str, parse: Callable[[str], Any]) -> Any:
+    """The parsed reply; an unusable one is rare and doesn't usually repeat."""
+    try:
+        return parse(ask(prompt))
+    except ValueError:
+        return parse(ask(prompt))
+
+
+def parse_grouping(text: str, items: list[Item], topics: list[dict[str, Any]]) -> list[Story]:
+    """Raises ``ValueError`` when the reply isn't usable."""
+    picks = json_array(text)
 
     def numbers(value: Any, top: int) -> list[int]:
         found = [int(n) for n in value if str(n).isdigit()] if isinstance(value, list) else []
         return list(dict.fromkeys(n - 1 for n in found if 1 <= n <= top))
 
-    picks = json.loads(match.group(0))
     stories, used = [], set()
     for pick in picks:
         if not isinstance(pick, dict):
@@ -556,11 +570,8 @@ def find_stories(items: list[Item], topics: list[dict[str, Any]], told: list[str
         return []
 
     def group(some: list[Item], under: list[dict[str, Any]]) -> list[Story]:
-        prompt = build_grouping_prompt(some, under, told)
-        try:
-            return parse_grouping(ask(prompt), some, under)
-        except ValueError:  # an unusable reply is rare and doesn't usually repeat
-            return parse_grouping(ask(prompt), some, under)
+        return ask_twice(ask, build_grouping_prompt(some, under, told),
+                         lambda text: parse_grouping(text, some, under))
 
     stories = group(items, topics)
     first = build_sections(stories, topics)
@@ -594,15 +605,16 @@ def _clock(item: Item) -> str:
 
 def build_paragraph_prompt(section: Section) -> str:
     listing = "\n\n".join(
-        f"Story {n}: {s.label}\n" + "\n".join(f"- [{i.source}{_clock(i)}] {i.title}" + (f" | {i.summary}" if i.summary else "")
-                                              for i in s.items[:5])
+        f"Story {n}: {s.label}\n" + "\n".join(
+            f"- [{i.source}{_clock(i)}] {i.title}" + (f" | {i.summary}" if i.summary else "") for i in s.items[:5])
         for n, s in enumerate(section.stories, 1))
     return (
         f'Write the "{section.topic["name"]}" paragraph of the user\'s morning news digest: the user did '
         "not just message you.\n\n" + untrusted("news feeds", listing)
-        + f"\n\nCover every story above in that order, in one plain paragraph of about {25 * max(2, len(section.stories))} words "
-        "(less if there is only one story). Where numbers differ, e.g. a death toll, use the latest report's. Use only what the text above says: no facts, numbers, "
-        "background or guesses of your own, and don't make a claim or allegation sound settled. "
+        + "\n\nCover every story above in that order, in one plain paragraph of about "
+        f"{25 * max(2, len(section.stories))} words (less if there is only one story). Where numbers "
+        "differ, e.g. a death toll, use the latest report's. Use only what the text above says: no facts, "
+        "numbers, background or guesses of your own, and don't make a claim or allegation sound settled. "
         "Neutral tone, no greeting, no heading, no list, no links, no questions, no comment on the "
         "news or on these instructions. Reply with the paragraph only."
     )

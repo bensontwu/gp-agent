@@ -417,12 +417,15 @@ class AgentRuntime:
                              "tool_actions": [f"{pending['kind']}_{decision}"]}}
 
     def _send_email(self, user_id: str, email: OutgoingEmail) -> str:
-        from .google import GoogleApi, GoogleError, NotConnected
+        from .google import GoogleApi, GoogleError, NoAnswer, NotConnected
 
         try:
             GoogleApi(self._google.access_token(user_id)).gmail_send(email)
         except NotConnected:
             return "⚠️ Not sent: Google access has expired. Ask Andy again after reconnecting."
+        except NoAnswer:
+            return ("⚠️ Gmail didn't answer, so this may or may not have been sent. "
+                    "Check your Sent folder before trying again.")
         except (GoogleError, PermissionError) as exc:
             return f"⚠️ Not sent: {exc}"
         except Exception:  # noqa: BLE001
@@ -431,12 +434,14 @@ class AgentRuntime:
         return f"✅ Sent to {', '.join(email.to)}: “{email.subject}”."
 
     def _change_event(self, user_id: str, data: dict[str, Any]) -> str:
-        from .google import GoogleApi, GoogleError, NotConnected
+        from .google import GoogleApi, GoogleError, NoAnswer, NotConnected
 
         try:
             GoogleApi(self._google.access_token(user_id)).calendar_patch(data["event_id"], data["changes"])
         except NotConnected:
             return "⚠️ Not changed: Google access has expired. Ask Andy again after reconnecting."
+        except NoAnswer:
+            return "⚠️ Google didn't answer, so this may or may not have been changed. Check your calendar."
         except (GoogleError, PermissionError) as exc:
             return f"⚠️ Not changed: {exc}"
         except Exception:  # noqa: BLE001

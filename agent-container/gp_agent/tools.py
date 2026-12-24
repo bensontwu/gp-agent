@@ -21,15 +21,14 @@ from strands import tool
 
 from gp_privacy.detect import find_sensitive, redact_without_vault
 
-from .google import GoogleApi, GoogleError, NotConnected, OutgoingEmail, untrusted
 from . import recap
+from .google import GoogleApi, GoogleError, NotConnected, OutgoingEmail, untrusted
 from .mailrank import rank
+from .memory import MemoryContextRecord
 from .news import (MAX_FOCUS_CHARS, MAX_NAME_CHARS, MAX_SITES, MAX_TOPICS, FeedError, NewsSettings,
                    fetch_all, find_feed, find_site, new_topic)
-from .web import SEARCHES_PER_TURN, WebSearch, WebSearchError, format_results
-
-from .memory import MemoryContextRecord
 from .scheduling import ReminderScheduler, validate_schedule_expression
+from .web import SEARCHES_PER_TURN, WebSearch, WebSearchError, format_results
 
 logger = logging.getLogger("gp_agent.tools")
 
@@ -252,10 +251,8 @@ def build_tools(ctx: TurnContext) -> list[Any]:
             max_results: How many results to return, 1-5.
         """
         if ctx.count("web_search") >= SEARCHES_PER_TURN:
-            return (
-                f"Search limit for this turn ({SEARCHES_PER_TURN}) is reached. "
-                "Answer from the results you already have."
-            )
+            return (f"Search limit for this turn ({SEARCHES_PER_TURN}) is reached. "
+                    "Answer from the results you already have.")
         if "⟦" in query or find_sensitive(query):
             return "Refused: that query contains a vault value, ID, card, account number or password."
         ctx.actions.append("web_search")  # before the call: failures count towards the limit
@@ -320,6 +317,7 @@ def _apply_news_change(s: NewsSettings, action: str, topic: str, value: str, pos
         s.topics.insert(place, found)
         return f"moved {name} to number {s.topics.index(found) + 1}"
     if action == "rename_topic" and value:
+        found["was"] = [*found.get("was", []), name]  # saved stories keep the name of their day
         found["name"] = " ".join(value.split())[:MAX_NAME_CHARS]
         return f"renamed {name} to {found['name']}"
     if action == "set_focus":
@@ -489,8 +487,8 @@ def build_news_tools(ctx: TurnContext) -> list[Any]:
             text = recap.catch_up(told, today, ctx.news.get(ctx.user_id).topics, ctx.write)
             ctx.actions.append("news_catch_up")
             ctx.notices.append(text.replace("**", ""))  # notices are sent as plain text
-            late = f" Saved news only starts on {told[0].day:%A, %b} {told[0].day.day}; say so." \
-                if told[0].day > first else ""
+            late = (f" Saved news only starts on {told[0].day:%A, %b} {told[0].day.day}; say so."
+                    if told[0].day > first else "")
             return ("The recap is added below your reply automatically. Reply with one short sentence "
                     "and don't repeat or guess its content." + late)
         return _guard(run)
@@ -584,8 +582,8 @@ def _await_approval(ctx: TurnContext, kind: str, data: dict[str, Any], notice: s
     when this turn already has one."""
     if ctx.approval:
         return False
-    ctx.notices.append(notice)
     ctx.approval = {"id": ctx.state.put_pending(ctx.user_id, kind, data), "notice": notice}
+    ctx.notices.append(notice)  # after saving: never show an action that can't be approved
     ctx.actions.append(f"{kind}_pending")
     return True
 
@@ -778,7 +776,8 @@ def build_google_tools(ctx: TurnContext) -> list[Any]:
             if not events:
                 return "No events in that range."
             text = "\n".join(
-                f"- id={e['id']} {e['start']} → {e['end']} | {e['title']}" + (f" | at {e['location']}" if e["location"] else "")
+                f"- id={e['id']} {e['start']} → {e['end']} | {e['title']}"
+                + (f" | at {e['location']}" if e["location"] else "")
                 + (f" | {e['attendees']} attendees, organizer {e['organizer']}" if e["attendees"] else "")
                 + (f" | notes: {e['description']}" if e["description"] else "")
                 for e in events

@@ -7,6 +7,7 @@ import pytest
 
 import gp_agent.runtime as runtime_mod
 import gp_agent.tools as tools_mod
+from gp_agent.google import GoogleApi as REAL_API
 from gp_agent.google import NotConnected, OutgoingEmail, _body_text, untrusted
 from gp_agent.memory import events_to_messages
 from gp_agent.runtime import AgentRuntime
@@ -210,6 +211,29 @@ def test_untrusted_turns_round_trip_through_history():
         {"role": "user", "content": [{"text": "any mail?"}]},
         {"role": "assistant", "content": [{"text": "One from Bob."}]},
     ]
+
+
+def test_no_answer_from_gmail_is_not_reported_as_not_sent(monkeypatch):
+    from gp_agent import google
+
+    def lost(request, timeout):
+        raise TimeoutError
+    monkeypatch.setattr(google, "GoogleApi", REAL_API)
+    monkeypatch.setattr(google.urllib.request, "urlopen", lost)
+    state = StateStore(FakeTable())
+    email = OutgoingEmail.build("bob@example.com", "x", "y").to_dict()
+    for kind, data in (("gmail_send", email), ("calendar_change", {"event_id": "abc123", "title": "x", "changes": {}})):
+        waiting = {"approval": {"id": state.put_pending("owner", kind, data)}}
+        assert "may or may not have been" in react(_rt(FakeAgent(), state=state), waiting)["text"]
+
+
+def test_an_email_that_could_not_be_saved_is_not_shown():
+    class Broken(StateStore):
+        def put_pending(self, *args, **kwargs):
+            raise RuntimeError("throttled")
+    agent = FakeAgent(tool_calls=[("gmail_send", {"to": "bob@example.com", "subject": "x", "body": "y"})])
+    out = _rt(agent, state=Broken(FakeTable())).handle_invocation({"user_id": "owner", "message": "email bob"})
+    assert out["notices"] == [] and "approval" not in out
 
 
 def test_each_email_answers_only_to_its_own_message():

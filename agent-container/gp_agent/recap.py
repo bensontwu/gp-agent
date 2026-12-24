@@ -3,9 +3,9 @@
 Each digest archives the day's stories (:func:`archive_day`). A recap reads
 those days back, and the model (no tools) joins stories that are steps in one
 running story, e.g. several days of a war, and checks each group again by itself,
-which is what keeps stories that only share a theme apart. Code puts each story in one topic, and
-the model picks each topic's most important ones and narrates them in order, from
-the archived headlines and summaries only. Code adds the links.
+which is what keeps stories that only share a theme apart. Code puts each story in
+one topic, and the model picks each topic's most important ones and narrates them
+in order, from the archived headlines and summaries only. Code adds the links.
 """
 
 from __future__ import annotations
@@ -122,9 +122,10 @@ def build_joining_prompt(told: list[Told]) -> str:
         "Go through the items from first to last, and for each one look for later items in the same "
         "situation. These are NOT one story: "
         "similar events in different places, different companies or people with similar problems, "
-        "disputes with different countries, different acts of the same government or person (a president's policies are many stories), or "
-        "items that only share a subject like AI, crime or weather. If the label would need 'and', or "
-        "a word like 'actions' or 'concerns', to cover every item, split it.\n\n"
+        "disputes with different countries, different acts of the same government or person (a "
+        "president's policies are many stories), or items that only share a subject like AI, crime "
+        "or weather. If the label would need 'and', or a word like 'actions' or 'concerns', to cover "
+        "every item, split it.\n\n"
         "Reply with only a JSON array of the running stories. Repeat each item's number and its first "
         "words. The label is at most 8 words and names the whole story. Leave out items that stand alone: "
         '[{"label": "...", "items": ["2 Bridge to island hit", "9 Talks on island begin"]}]. If nothing '
@@ -134,11 +135,8 @@ def build_joining_prompt(told: list[Told]) -> str:
 
 def parse_joins(text: str, told: list[Told]) -> list[Running]:
     """Every story once: the running ones, then those that stand alone."""
-    match = re.search(r"\[.*\]", text or "", re.DOTALL)
-    if not match:
-        raise ValueError("no JSON array in the reply")
     found, used = [], set()
-    for group in json.loads(match.group(0)):
+    for group in news.json_array(text):
         if not isinstance(group, dict) or not isinstance(group.get("items"), list):
             continue
         mine = []
@@ -185,11 +183,8 @@ def split(group: Running, ask: Callable[[str], str]) -> list[Running]:
         return [group]
 
     def parse(text: str) -> list[Running]:
-        match = re.search(r"\[.*\]", text or "", re.DOTALL)
-        if not match:
-            raise ValueError("no JSON array in the reply")
         parts, used = [], set()
-        for part in json.loads(match.group(0)):
+        for part in news.json_array(text):
             numbers = part.get("items") if isinstance(part, dict) else None
             mine = sorted({n for n in numbers or [] if isinstance(n, int) and 1 <= n <= len(group.steps)} - used)
             if mine:
@@ -202,7 +197,7 @@ def split(group: Running, ask: Callable[[str], str]) -> list[Running]:
         return [Running(label if label and len(steps) > 1 else steps[0].story.label, steps) for label, steps in parts]
 
     try:
-        return _retry(ask, build_check_prompt(group), parse)
+        return news.ask_twice(ask, build_check_prompt(group), parse)
     except ValueError:
         logger.warning("Could not check a group of stories; keeping it")
         return [group]
@@ -223,26 +218,19 @@ def build_choice_prompt(topic: dict[str, Any], stories: list[Running]) -> str:
     )
 
 
-def _retry(ask: Callable[[str], str], prompt: str, parse: Callable[[str], Any]) -> Any:
-    try:
-        return parse(ask(prompt))
-    except ValueError:  # an unusable reply is rare and doesn't usually repeat
-        return parse(ask(prompt))
-
-
 def choose(topic: dict[str, Any], stories: list[Running], ask: Callable[[str], str]) -> list[Running]:
     stories = sorted(stories, key=lambda r: r.rank, reverse=True)[:CANDIDATES]
     if len(stories) <= 1:
         return stories
 
     def parse(text: str) -> list[Running]:
-        match = re.search(r"\[[\d,\s]*\]", text or "")
+        match = re.search(r"\[[\d,\s]*\]", text)
         if not match:
             raise ValueError("no JSON array in the reply")
         return [stories[n - 1] for n in dict.fromkeys(json.loads(match.group(0))) if 1 <= n <= len(stories)]
 
     try:
-        picked = _retry(ask, build_choice_prompt(topic, stories), parse)[:TOPIC_STORIES]
+        picked = news.ask_twice(ask, build_choice_prompt(topic, stories), parse)[:TOPIC_STORIES]
         # What ran for days or changed the most is what a recap is for, picked or not.
         must = [r for r in stories if r.impact == 5 or (r.days >= LONG_DAYS and r.impact >= 3)][:TOPIC_MOST]
         return must + [r for r in picked if r not in must][:max(0, TOPIC_STORIES - len(must))]
@@ -251,19 +239,25 @@ def choose(topic: dict[str, Any], stories: list[Running], ask: Callable[[str], s
         return stories[:TOPIC_STORIES]
 
 
+def _filed(told: Told, topics: list[dict[str, Any]]) -> set[str]:
+    """The user's topics that a story was saved under, by their present names."""
+    now = {old: t["name"] for t in topics for old in t.get("was", [])} | {t["name"]: t["name"] for t in topics}
+    return {now[name] for name in told.topics if name in now}
+
+
 def join(told: list[Told], topics: list[dict[str, Any]], ask: Callable[[str], str]) -> list[list[Running]]:
     """The chosen stories of each topic, most important first."""
     names = [t["name"] for t in topics]
-    told = [t for t in told if any(n in names for n in t.topics)]
+    told = [t for t in told if _filed(t, topics)]
     if not told:
         return [[] for _ in topics]
     sections: list[list[Running]] = [[] for _ in topics]
-    drafts = _retry(ask, build_joining_prompt(told), lambda text: parse_joins(text, told))
+    drafts = news.ask_twice(ask, build_joining_prompt(told), lambda text: parse_joins(text, told))
     with ThreadPoolExecutor(max_workers=news.MAX_TOPICS) as pool:
         checked = [r for parts in pool.map(lambda group: split(group, ask), drafts) for r in parts]
     for running in checked:
         # The broadest topic that at least half of its days were filed under.
-        filed = [sum(name in s.topics for s in running.steps) for name in names]
+        filed = [sum(name in _filed(s, topics) for s in running.steps) for name in names]
         enough = [n for n, count in enumerate(filed) if count * 2 >= len(running.steps)]
         sections[enough[0] if enough else filed.index(max(filed))].append(running)
     with ThreadPoolExecutor(max_workers=news.MAX_TOPICS) as pool:
@@ -299,9 +293,11 @@ def compose(told: list[Told], topics: list[dict[str, Any]], ask: Callable[[str],
     with ThreadPoolExecutor(max_workers=news.MAX_TOPICS) as pool:
         texts = list(pool.map(lambda pair: ask(build_narration_prompt(pair[0]["name"], pair[1])) if pair[1] else "",
                               zip(topics, sections)))
+    saved = {name for t in told for name in _filed(t, topics)}
     blocks = []
     for topic, stories, text in zip(topics, sections, texts):
-        paragraphs = [news._plain_text(p, 1000) for p in text.split("\n\n")] if stories else ["No big news."]
+        none = "No big news." if topic["name"] in saved else "No saved news on this topic for these days."
+        paragraphs = [news._plain_text(p, 1000) for p in text.split("\n\n")] if stories else [none]
         links = [news.link_line(r.latest) for r in stories[:TOPIC_LINKS]]
         blocks.append("\n".join([f"**{topic['name']}**", "\n\n".join(p for p in paragraphs if p), *links]))
     return "\n\n".join(blocks), [r for s in sections for r in s]

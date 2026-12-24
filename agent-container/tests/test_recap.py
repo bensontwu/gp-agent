@@ -9,6 +9,7 @@ import pytest
 from gp_agent import news, recap, runtime
 from gp_agent.news import Item, NewsSettings, Story
 from gp_agent.state import StateStore
+from gp_agent.tools import _apply_news_change
 from tests.test_google import FakeTable
 from tests.test_news import PAYLOAD, FakeNews, _rt, _topics
 from tests.test_runtime import FakeAgent, FakeMemory
@@ -237,3 +238,18 @@ def test_a_month_reads_only_each_days_biggest_stories(state):
     assert len(told) == 31 * recap.DAY_STORIES <= recap.MAX_STORIES
     assert sum(t.story.label == "Quake" for t in told) == 31
     assert len(recap.read_days(state, "owner", SUNDAY - timedelta(days=6), SUNDAY)) == 7 * 21  # a week keeps them all
+
+
+def test_a_renamed_topic_keeps_its_past_news(state):
+    _archive(state, {1: [_story("Chip law", "a", topics=(1,)), _story("War talks", "a")]})
+    settings = NewsSettings(topics=_topics("World news", "US news"))
+    for old, new in (("US news", "America"), ("America", "Home")):
+        _apply_news_change(settings, "rename_topic", old, new, 0)
+    _apply_news_change(settings, "add_topic", "US news", "", 0)  # a new topic by the old name gets the old stories
+    _apply_news_change(settings, "add_topic", "Chess", "", 0)
+    told = recap.read_days(state, "owner", SUNDAY - timedelta(days=1), SUNDAY)
+    write = lambda prompt: "[]" if prompt.startswith("Prepare") else "It passed."
+    home, chess = settings.topics[1], settings.topics[3]
+    text, _ = recap.compose(told, [settings.topics[0], home, chess], write)
+    assert "**Home**\nIt passed.\n• Chip law" in text and "**Chess**\nNo saved news" in text
+    assert "**US news**\nIt passed." in recap.compose(told, settings.topics, write)[0]
