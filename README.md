@@ -95,7 +95,7 @@ pip install websockets && (cd relay && pytest -q)
   encrypted vault before Andy sees them; Andy only gets a placeholder. Values
   come back only through `/vault reveal <label> <PIN>` on Signal.
 - Google tokens stay in AgentCore Identity. Email, calendar and Drive content
-  is treated as untrusted, and an email goes out only after you reply ✅.
+  is treated as untrusted, and an email goes out only after you react to it with 👍.
 
 ## License
 

@@ -29,7 +29,7 @@ DEFAULT_TIMEZONE = "America/Los_Angeles"
 HISTORY_TURNS = 10
 # Room for long replies (and for models whose thinking counts toward max tokens).
 CHAT_MAX_TOKENS = 8192
-REMINDER_MAX_TOKENS = 2048
+REMINDER_MAX_TOKENS = 8192  # a news recap sorts up to a month of stories in one reply
 
 # --- Memory retrieval / assembly bounds ---------------------------------------
 MAX_MEMORIES_IN_CONTEXT = 50

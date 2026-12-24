@@ -9,7 +9,7 @@ import gp_agent.runtime as runtime_mod
 import gp_agent.tools as tools_mod
 from gp_agent.google import NotConnected, OutgoingEmail, _body_text, untrusted
 from gp_agent.memory import events_to_messages
-from gp_agent.runtime import AgentRuntime, approval_decision
+from gp_agent.runtime import AgentRuntime
 from gp_agent.state import StateStore
 from tests.test_runtime import FakeAgent, FakeMemory
 
@@ -69,6 +69,12 @@ class FakeTable:
         return {"Attributes": item} if item else {}
 
 
+def react(rt, out, decision="approve", user="owner"):
+    """The relay's call when the user reacts to the message showing ``out``'s action."""
+    return rt.handle_invocation({"user_id": user, "invocation_type": "approval",
+                                 "approval_id": out["approval"]["id"], "decision": decision})
+
+
 @pytest.fixture(autouse=True)
 def fake_api(monkeypatch):
     FakeApi.sent, FakeApi.drafts = [], []
@@ -121,29 +127,31 @@ def test_send_waits_for_approval_then_sends_exactly_what_was_shown():
     out = rt.handle_invocation({"user_id": "owner", "message": "reply yes to bob"})
     assert FakeApi.sent == []
     notice = out["notices"][0]
-    assert "Reply ✅ to send" in notice and "To: bob@example.com" in notice
+    assert out["approval"]["notice"] == notice and "👍 to send" in notice and "To: bob@example.com" in notice
     assert "Subject: Re: Lunch" in notice and "Friday works!" in notice
 
     later = FakeAgent()
     rt._agent = later
-    done = rt.handle_invocation({"user_id": "owner", "message": "✅"})
+    rt.handle_invocation({"user_id": "owner", "message": "✅"})  # typed: an ordinary message
+    assert FakeApi.sent == [] and later.chat_calls
+    later.chat_calls.clear()
+    done = react(rt, out)
     assert later.chat_calls == []  # the model is not involved in approving
     assert done["text"].startswith("✅ Sent to bob@example.com")
     sent = FakeApi.sent[0]
     assert sent.body == "Friday works!\n— Benson" and sent.thread_id == "t1" and sent.in_reply_to == "<x@example.com>"
     # Only once.
-    again = rt.handle_invocation({"user_id": "owner", "message": "✅"})
-    assert len(FakeApi.sent) == 1 and later.chat_calls  # no pending: a normal turn
+    assert "no longer waiting" in react(rt, out)["text"] and len(FakeApi.sent) == 1
 
 
 def test_cancel_and_other_users_cannot_approve():
     state = StateStore(FakeTable())
     rt = _rt(FakeAgent(tool_calls=[("gmail_send", {"to": "bob@example.com", "subject": "x", "body": "y"})]), state=state)
-    rt.handle_invocation({"user_id": "owner", "message": "send bob an email"})
-    rt._agent = FakeAgent()
-    rt.handle_invocation({"user_id": "other", "message": "✅"})
+    shown = rt.handle_invocation({"user_id": "owner", "message": "send bob an email"})
+    react(rt, shown, user="other")
     assert FakeApi.sent == []
-    out = rt.handle_invocation({"user_id": "owner", "message": "❌"})
+    out = react(rt, shown, "cancel")
+    react(rt, shown)
     assert out["text"].startswith("❌ Cancelled") and FakeApi.sent == []
 
 
@@ -165,10 +173,12 @@ def test_vault_values_and_secrets_never_go_out_by_email():
     assert FakeApi.drafts == []
 
 
-def test_approval_words():
-    assert approval_decision("✅") == "approve" and approval_decision("Send it!") == "approve"
-    assert approval_decision("❌") == "cancel" and approval_decision("don't send") == "cancel"
-    assert approval_decision("yes") is None and approval_decision("send it to alice instead") is None
+def test_unusable_approvals_are_refused():
+    rt = _rt(FakeAgent(), state=StateStore(FakeTable()))
+    for approval_id, decision in ((None, "approve"), ("a#b", "approve"), ("a" * 24, "maybe")):
+        out = rt.handle_invocation({"user_id": "owner", "invocation_type": "approval",
+                                    "approval_id": approval_id, "decision": decision})
+        assert out["error"] == "INVALID_APPROVAL"
 
 
 def test_bad_addresses_rejected():
@@ -202,10 +212,12 @@ def test_untrusted_turns_round_trip_through_history():
     ]
 
 
-def test_any_other_message_drops_the_waiting_email():
+def test_each_email_answers_only_to_its_own_message():
     state = StateStore(FakeTable())
-    state.put_pending("owner", "gmail_send", OutgoingEmail.build("bob@example.com", "x", "y").to_dict())
-    rt = _rt(FakeAgent(reply="Sure."), state=state)
-    rt.handle_invocation({"user_id": "owner", "message": "actually, what's the weather?"})
-    out = rt.handle_invocation({"user_id": "owner", "message": "✅"})
-    assert FakeApi.sent == [] and not out["text"].startswith("✅ Sent")
+    shown = []
+    for body in ("first", "second"):
+        rt = _rt(FakeAgent(tool_calls=[("gmail_send", {"to": "bob@example.com", "subject": "x", "body": body})]), state=state)
+        shown.append(rt.handle_invocation({"user_id": "owner", "message": "email bob"}))
+    react(rt, shown[0], "cancel")
+    react(rt, shown[1])
+    assert [e.body for e in FakeApi.sent] == ["second"]

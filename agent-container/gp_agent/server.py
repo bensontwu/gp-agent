@@ -30,6 +30,7 @@ from .persona import load_base_persona
 from .persona_mode import mode_store_from_env
 from .runtime import AgentRuntime
 from .scheduling import ReminderScheduler
+from .news import NewsStore
 from .state import StateStore
 
 logger = logging.getLogger("gp_agent.server")
@@ -56,6 +57,7 @@ def get_runtime() -> AgentRuntime:
             vault=_vault_client(),
             google=_google_auth(),
             state=StateStore.from_env(),
+            news_store=NewsStore.from_env(),
         )
     return _runtime
 

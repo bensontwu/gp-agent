@@ -92,7 +92,7 @@ authenticated ID.
           AgentCore Memory     Vault            Gmail/Calendar/Drive   Scheduler → Cron Lambda
           user/{id}/...        DynamoDB +       REST (tokens from AgentCore Identity;
                                own KMS key      sign-in via google-connect Lambda)
-          State table (DynamoDB): sign-in codes; the email waiting for your ✅
+          State table (DynamoDB): sign-in codes; the emails waiting for your 👍
 ```
 
 **Three rules:**
@@ -131,10 +131,12 @@ authenticated ID.
 - **After each tool call:** mark the turn untrusted if Gmail or Drive returned data,
   and redact the tool result before the model sees it.
 
-**Approvals** happen outside the model. You reply ✅ or ❌ to the bot's approval
-message in Signal. The runtime matches a bare ✅/❌ to the single pending action
-and runs it, using exactly the content you were shown; any other message drops
-it. This survives container freezes better than Strands' in-loop interrupts would.
+**Approvals** happen outside the model. You react with 👍 or 👎 to the message in
+Signal that shows the action. Each action has its own random id, which the runtime
+returns next to that message's text; the relay remembers which Signal message shows
+which id, and sends the id back on your reaction. The runtime then runs exactly the
+content you were shown. Reactions to other messages, and typed replies, approve
+nothing. This survives container freezes better than Strands' in-loop interrupts would.
 
 ---
 
@@ -265,15 +267,45 @@ hosted ConsentPortal needs an inbound IdP, which is overkill for one user.
 
 | Tool | Policy |
 |---|---|
-| `gmail_search`, `gmail_read`, `calendar_events`, `drive_search`, `drive_read` | Allowed. Marks the turn untrusted; results are masked and wrapped in `<untrusted_data>` |
+| `gmail_search`, `gmail_find`, `gmail_read`, `calendar_events`, `drive_search`, `drive_read` | Allowed. Marks the turn untrusted; results are masked and wrapped in `<untrusted_data>` |
+| `web_search` (AgentCore `InvokeWebSearch`, 3 per turn) | Allowed. Same untrusted handling; queries containing vault placeholders or sensitive numbers are refused |
 | `gmail_draft`, `calendar_add` (own calendar, `sendUpdates=none`, no attendees) | Allowed; a notice in the reply says what happened |
-| `gmail_send` | Stored as the single pending action (1 hour). A bare ✅ from you sends exactly that email, without the model; ❌ cancels |
+| `gmail_send` | Stored with its own id (1 hour). Your 👍 on the message showing it sends exactly that email, without the model; 👎 cancels |
+| `calendar_change` (move, rename, edit; `sendUpdates=none`) | Same 👍 flow, showing the current time and the change. Refused when someone else organizes the event. No deleting, no guest changes |
+
+**Finding email.** `gmail_find` runs up to 4 Gmail searches, reads up to 40
+matches and ranks their full text with SQLite FTS5 (BM25, stemming) in memory.
+Nothing is stored. It can only rank what Gmail's own search returned.
+
+**Morning calendar check.** An EventBridge schedule runs `calendar-check` at 8:00
+local time. The runtime reads the next 14 days, drops frequent repeats, declined
+events and anything already mentioned, and the model (no tools) picks what needs
+preparing for. Most days it sends nothing. A message containing a link is dropped.
+
+**Morning news digest.** `news-digest` runs at 8:05 local time, one section per topic.
+The runtime fetches each topic's RSS/Atom sites (public addresses only), or a Bing
+news search for topics without sites. The model (no tools) groups items into stories
+and tags their topics and impact (1 to 5); code puts each story in the first topic it
+fits. A topic summarizes 4 stories, up to 6 when that many score 4 or 5; more are named
+under "Also". Minor stories (2) only fill a quiet topic, and trivia (1) is dropped. It ranks by impact,
+number of trusted newsrooms, all outlets, preferred sites, then recency, and adds
+titles and links from the feeds (a preferred site's, else a trusted one, without a known
+paywall if possible); the model
+writes a paragraph per topic. Topics live in the user-settings table and change
+through `news_change`, which is refused in an untrusted turn.
+
+**News recaps.** Each digest archives its stories in the state table for 400 days. On
+Sundays (`recap_day`) the digest is a week in review: the model joins stories that are
+steps in one running story, picks each topic's most important ones and narrates them in
+order; each joined group is checked again by itself and split if it only shares a theme, and
+code adds links. What else is new since yesterday follows. `news_catch_up` does the same for the days since the user last wrote, or
+for a period they name (up to 31 days). After 3 days without a message, the digest offers it once.
 
 **Prompt-injection mitigations:**
-1. **Every send needs your ✅.** The email is shown verbatim as a separate
-   plain-text Signal message, built by the tool rather than the model. The ✅
-   is matched by the runtime from your own message, never from a reminder or
-   from content.
+1. **Every send needs your 👍.** The email is shown verbatim as a separate
+   plain-text Signal message, built by the tool rather than the model. It
+   goes out only on your own reaction to that message, never from a reminder,
+   typed text or content.
 2. **No new memories in a tainted turn.** `remember` refuses. The turn is saved
    as a blob event, which stays in the conversation history, but long-term
    extraction skips it (verified: nothing was extracted).
@@ -285,7 +317,7 @@ hosted ConsentPortal needs an inbound IdP, which is overkill for one user.
    guarantee.
 
 **Later (5b):** calendar invites with attendees and Drive sharing, both behind
-the same ✅ flow.
+the same 👍 flow.
 
 ---
 
@@ -305,7 +337,7 @@ accounts still need a phone number to register. Linking the bot as a device of y
   2. **`relay`** (Python, about 150 lines):
      - drops anything not from your number;
      - calls `InvokeAgentRuntime` and sends the reply;
-     - handles ✅/❌ approval replies;
+     - handles 👍/👎 reactions to approval messages;
      - long-polls the outbound SQS queue (reminders, approval prompts).
 - **Exactly one task at a time.** Desired count 1, `minimumHealthyPercent 0`,
   `maximumPercent 100`, because the key store can't handle two running copies.
@@ -401,7 +433,7 @@ Record this table in `docs/threat-model.md`.
    - Vault and passkey reveal.
    - Policy hooks, pending actions and approvals.
    - Test: SSN, card and passport values never reach `CreateEvent`, logs or the model.
-5. **Connectors** (5a ✅ Dec 2026: Gmail, Calendar, Drive with ✅ approvals; see §7).
+5. **Connectors** (5a ✅ Dec 2026: Gmail, Calendar, Drive with 👍 approvals; see §7).
    - Google OAuth client; Identity credential provider; Gateway targets.
    - Turn on in this order: read + draft, then Calendar and Drive, then send.
    - Test: a planted malicious email causes no send and no vault read.

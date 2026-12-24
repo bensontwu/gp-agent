@@ -1,6 +1,6 @@
 # Runtime dependencies for the gp-agent container.
-# boto3 >= 1.40 includes the bedrock-agentcore data-plane service model.
-boto3>=1.40.0
+# boto3 >= 1.43.127 includes bedrock-agentcore InvokeWebSearch.
+boto3>=1.43.127
 # Strands Agents (Apache-2.0): the agent loop and tool calling.
 strands-agents==1.69.0
 # IANA timezone data for zoneinfo (slim images may lack /usr/share/zoneinfo).

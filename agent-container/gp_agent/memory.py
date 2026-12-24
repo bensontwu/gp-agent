@@ -354,8 +354,8 @@ class AgentMemory:
                 sensitive).
             extract: ``False`` saves the turn as a blob event: it is still
                 conversation history, but long-term extraction skips it (for
-                turns that read email or documents, which could otherwise
-                plant false memories).
+                turns that read email, documents or web results, which could
+                otherwise plant false memories).
 
         Returns:
             ``True`` when the event was created.
