@@ -34,11 +34,14 @@ from .core import (
     REVEAL_DELETE_SECONDS,
     Allowlist,
     InboundMessage,
+    Reaction,
     build_payload,
     format_vault_reply,
     local_now,
     parse_envelope,
+    parse_reaction,
     parse_vault_command,
+    reply_approval,
     reply_notices,
     reply_text,
     sender_key,
@@ -54,6 +57,7 @@ HEARTBEAT_NAMESPACE = "GpAgent/Relay"
 HEARTBEAT_SECONDS = 60
 ALLOWLIST_REFRESH_SECONDS = 60
 STALE_SOCKET_SECONDS = 240
+APPROVAL_KEEP_SECONDS = 86400  # longer than an approval lasts, so a late reaction gets an answer
 
 
 class Relay:
@@ -74,6 +78,7 @@ class Relay:
         vault_store: Optional[VaultClient] = None,
         vault_admin: Optional[VaultClient] = None,
         pending_deletes_path: Optional[str] = None,
+        approvals_path: Optional[str] = None,
     ) -> None:
         self.api = signal_api
         self.agentcore = agentcore
@@ -99,6 +104,11 @@ class Relay:
         self.pending_deletes_path = pending_deletes_path
         self._pending_deletes: list[dict[str, Any]] = []
         self._pending_lock = threading.Lock()
+
+        # Which message shows which action to approve: {timestamp: [user, id, sent]}.
+        # Saved to a file too, so a restart doesn't orphan one. Worker thread only.
+        self.approvals_path = approvals_path
+        self._approvals: dict[str, list[Any]] = self._load_approvals()
 
     # -- setup -------------------------------------------------------------------
     def wait_for_account(self, timeout: float = 300.0) -> str:
@@ -165,6 +175,10 @@ class Relay:
                 logger.exception("Failed to handle an incoming message")
 
     def handle_event(self, event: dict[str, Any]) -> None:
+        reaction = parse_reaction(event, self.allowlist)
+        if reaction is not None:
+            self.handle_reaction(reaction)
+            return
         message, reason = parse_envelope(event, self.allowlist)
         if message is None:
             if reason.startswith("sender-not-allowed"):
@@ -179,12 +193,47 @@ class Relay:
             self.handle_vault_command(message, command)
             return
         self.api.typing(self.account, message.reply_to)
-        text, notices = self.answer(message)
+        text, notices, (approval_id, approval_notice) = self.answer(message)
         self.send(message.reply_to, text)
         for notice in notices:
             # Plain text, exactly as built by the runtime: what you approve is
             # what gets sent.
-            self.api.send(self.account, message.reply_to, notice, styled=False)
+            timestamp = self.api.send(self.account, message.reply_to, notice, styled=False)
+            if approval_id and notice == approval_notice:
+                if timestamp:
+                    self._remember_approval(timestamp, message.user_id, approval_id)
+                else:
+                    logger.error("Signal gave no timestamp: a reaction to this approval can't be matched")
+
+    # -- approvals -------------------------------------------------------------------
+    def handle_reaction(self, reaction: Reaction) -> None:
+        """A 👍 or 👎 counts only on the very message that shows the action."""
+        user_id, approval_id, _ = self._approvals.get(str(reaction.target), ("", "", 0))
+        if not approval_id or user_id != reaction.user_id:
+            return
+        self.api.typing(self.account, reaction.reply_to)
+        body = self._invoke(session_id_for(user_id, local_now(self.timezone_name)), {
+            "user_id": user_id, "channel": "signal", "invocation_type": "approval",
+            "approval_id": approval_id, "decision": reaction.decision})
+        logger.info("Reaction %s for user=%s ok=%s", reaction.decision, user_id, bool(body.get("ok")))
+        self.send(reaction.reply_to, reply_text(body))
+
+    def _remember_approval(self, timestamp: int, user_id: str, approval_id: str) -> None:
+        now = time.time()
+        self._approvals = {t: a for t, a in self._approvals.items() if now - a[2] < APPROVAL_KEEP_SECONDS}
+        self._approvals[str(timestamp)] = [user_id, approval_id, now]
+        if self.approvals_path:
+            self._save_json(self.approvals_path, self._approvals)
+
+    def _load_approvals(self) -> dict[str, list[Any]]:
+        try:
+            with open(self.approvals_path or "") as f:
+                return {t: [str(user), str(approval), float(sent)] for t, (user, approval, sent) in json.load(f).items()}
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError, AttributeError, TypeError) as exc:
+            logger.warning("Could not read waiting approvals: %s", type(exc).__name__)
+            return {}
 
     def handle_vault_command(self, message: InboundMessage, command: Any) -> None:
         """/vault commands go straight to the vault: never to Andy or memory."""
@@ -220,15 +269,18 @@ class Relay:
             self._save_pending_deletes()
 
     def _save_pending_deletes(self) -> None:
-        if not self.pending_deletes_path:
-            return
+        if self.pending_deletes_path:
+            self._save_json(self.pending_deletes_path, self._pending_deletes)
+
+    @staticmethod
+    def _save_json(path: str, data: Any) -> None:
         try:
-            tmp = self.pending_deletes_path + ".tmp"
+            tmp = path + ".tmp"
             with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-                json.dump(self._pending_deletes, f)
-            os.replace(tmp, self.pending_deletes_path)
+                json.dump(data, f)
+            os.replace(tmp, path)
         except OSError as exc:
-            logger.warning("Could not save pending deletes: %s", type(exc).__name__)
+            logger.warning("Could not save %s: %s", os.path.basename(path), type(exc).__name__)
 
     def resume_pending_deletes(self) -> None:
         """After a restart: delete revealed values whose time has come (or wait for it)."""
@@ -248,7 +300,7 @@ class Relay:
         for d in pending:
             self._schedule_delete(d["to"], d["ts"], d["due"], save=False)
 
-    def answer(self, message: InboundMessage) -> tuple[str, list[str]]:
+    def answer(self, message: InboundMessage) -> tuple[str, list[str], tuple[str, str]]:
         images = []
         for attachment in usable_images(message.attachments):
             try:
@@ -258,7 +310,7 @@ class Relay:
             except SignalApiError as exc:
                 logger.warning("Could not fetch an attachment: %s", exc)
         if not message.text.strip() and not images:
-            return "I can only read text and images (JPEG, PNG, GIF, WebP) for now.", []
+            return "I can only read text and images (JPEG, PNG, GIF, WebP) for now.", [], ("", "")
         session_id = session_id_for(message.user_id, local_now(self.timezone_name))
         # Sensitive values go to the vault before anything leaves the relay.
         text, redactions = redact_and_store(message.text, message.user_id, self.vault_store)
@@ -267,6 +319,14 @@ class Relay:
         if redactions:
             payload["redactions"] = [r.to_dict() for r in redactions]
         started = time.monotonic()
+        body = self._invoke(session_id, payload)
+        logger.info(
+            "Answered user=%s ok=%s images=%d in %.1fs",
+            message.user_id, bool(body.get("ok")), len(images), time.monotonic() - started,
+        )
+        return reply_text(body), reply_notices(body), reply_approval(body)
+
+    def _invoke(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         try:
             response = self.agentcore.invoke_agent_runtime(
                 agentRuntimeArn=self.runtime_arn,
@@ -275,15 +335,10 @@ class Relay:
                 contentType="application/json",
                 accept="application/json",
             )
-            body = json.loads(response["response"].read())
+            return json.loads(response["response"].read())
         except Exception as exc:  # noqa: BLE001
             logger.error("Agent invocation failed: %s", type(exc).__name__)
-            body = {"ok": False}
-        logger.info(
-            "Answered user=%s ok=%s images=%d in %.1fs",
-            message.user_id, bool(body.get("ok")), len(images), time.monotonic() - started,
-        )
-        return reply_text(body), reply_notices(body)
+            return {"ok": False}
 
     def send(self, recipient: str, text: str) -> None:
         if not text:
@@ -410,6 +465,7 @@ def main() -> None:
         timezone_name=os.environ.get("USER_TIMEZONE", "America/Los_Angeles"),
         profile_name=os.environ.get("SIGNAL_PROFILE_NAME", "Andy"),
         pending_deletes_path=os.environ.get("PENDING_DELETES_FILE"),
+        approvals_path=os.environ.get("APPROVALS_FILE"),
     )
     lambda_client = boto3.client("lambda", region_name=region, config=Config(read_timeout=20))
     if os.environ.get("VAULT_STORE_FUNCTION"):

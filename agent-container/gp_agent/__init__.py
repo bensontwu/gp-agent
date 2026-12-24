@@ -8,6 +8,8 @@ Modules:
 * :mod:`gp_agent.scheduling` — EventBridge Scheduler reminders.
 * :mod:`gp_agent.persona` — persona loading and system-prompt composition.
 * :mod:`gp_agent.bedrock` — the model adapter (Bedrock Converse).
+* :mod:`gp_agent.web` — public web search (AgentCore ``InvokeWebSearch``).
+* :mod:`gp_agent.mailrank` — in-memory full-text ranking of Gmail matches.
 * :mod:`gp_agent.runtime` — the per-turn orchestration.
 * :mod:`gp_agent.server` — the AgentCore Runtime HTTP contract (``/ping``,
   ``/invocations``).

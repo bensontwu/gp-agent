@@ -1,9 +1,11 @@
 import io
 import json
 
+import pytest
+
 from relay.core import Allowlist
 from relay.main import Relay, ssm_allowlist_loader
-from relay.signal_api import SignalApiError
+from relay.signal_api import SignalApi, SignalApiError
 
 OWNER = "+15551234567"
 
@@ -262,3 +264,69 @@ def test_reveal_deletes_survive_a_restart(tmp_path, monkeypatch):
     restarted.resume_pending_deletes()
     _relay().resume_pending_deletes()
     assert len(timers) == count
+
+
+APPROVAL = {"ok": True, "text": "Ready.", "notices": ["Link", "📨 React to send"],
+            "approval": {"id": "a" * 24, "notice": "📨 React to send"}}
+
+
+def _reaction(emoji="👍", target=1700000000003, number=OWNER, **extra):
+    return {"envelope": {"sourceNumber": number, "dataMessage": {"message": None, "timestamp": 9, "reaction": {
+        "emoji": emoji, "targetAuthorNumber": "+15550000000", "targetSentTimestamp": target, "isRemove": False, **extra}}}}
+
+
+def test_a_reaction_approves_only_the_message_it_is_on(tmp_path):
+    path = str(tmp_path / "approvals.json")
+    first = _relay(body=APPROVAL)
+    first.approvals_path = path
+    first.handle_event(_event("email bob"))  # sent as ...001 (text), ...002 (link), ...003 (the email)
+
+    relay = _relay(body={"ok": True, "text": "✅ Sent"})  # after a restart
+    relay.approvals_path = path
+    relay._approvals = relay._load_approvals()
+    relay.handle_event(_reaction(target=1700000000002))
+    relay.handle_event(_reaction("😂"))
+    relay.handle_event(_reaction(isRemove=True))
+    relay.handle_event(_reaction(number="+15559999999"))
+    assert relay.agentcore.calls == [] and relay.api.sent == []
+    relay.handle_event(_reaction("👍🏽"))
+    payload = json.loads(relay.agentcore.calls[0]["payload"])
+    assert payload["invocation_type"] == "approval" and payload["user_id"] == "owner"
+    assert payload["approval_id"] == "a" * 24 and payload["decision"] == "approve" and "message" not in payload
+    assert relay.api.sent == [(OWNER, "✅ Sent")]
+    relay.handle_event(_reaction("👎"))
+    assert json.loads(relay.agentcore.calls[1]["payload"])["decision"] == "cancel"
+
+
+def test_the_real_signal_reply_links_a_message_to_its_approval(monkeypatch):
+    # Reply captured from signal-cli-rest-api 0.14.10.
+    monkeypatch.setattr(SignalApi, "_request", lambda *a, **k: (201, b'[{"timestamp":"1798148278123"}]'))
+    relay = _relay(body=APPROVAL)
+    relay.api = SignalApi()
+    relay.handle_event(_event("email bob"))
+    relay.handle_event(_reaction(target=1798148278123))
+    assert json.loads(relay.agentcore.calls[1]["payload"])["approval_id"] == "a" * 24
+
+
+def test_a_slow_signal_still_gives_the_timestamp_and_typing_never_waits(monkeypatch):
+    waits = {}
+
+    def urlopen(request, timeout):
+        waits[request.full_url.split("/")[4]] = timeout
+        raise TimeoutError
+    monkeypatch.setattr("relay.signal_api.urllib.request.urlopen", urlopen)
+    SignalApi().typing("+1", "+2")
+    with pytest.raises(SignalApiError):
+        SignalApi().send("+1", "+2", "hi")
+    assert waits["send"] >= 120 and waits["typing-indicator"] <= 3  # 76 s seen in production
+
+
+def test_another_users_approval_and_broken_file_are_ignored(tmp_path):
+    relay = _relay()
+    relay._approvals = {"5": ["someone-else", "a" * 24, 0]}
+    relay.handle_event(_reaction(target=5))
+    assert relay.agentcore.calls == []
+    path = tmp_path / "broken.json"
+    path.write_text('{"5": 1}')
+    relay.approvals_path = str(path)
+    assert relay._load_approvals() == {}
