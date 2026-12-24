@@ -1,6 +1,8 @@
 import io
 import json
 
+import pytest
+
 from relay.core import Allowlist
 from relay.main import Relay, ssm_allowlist_loader
 from relay.signal_api import SignalApi, SignalApiError
@@ -304,6 +306,19 @@ def test_the_real_signal_reply_links_a_message_to_its_approval(monkeypatch):
     relay.handle_event(_event("email bob"))
     relay.handle_event(_reaction(target=1798148278123))
     assert json.loads(relay.agentcore.calls[1]["payload"])["approval_id"] == "a" * 24
+
+
+def test_a_slow_signal_still_gives_the_timestamp_and_typing_never_waits(monkeypatch):
+    waits = {}
+
+    def urlopen(request, timeout):
+        waits[request.full_url.split("/")[4]] = timeout
+        raise TimeoutError
+    monkeypatch.setattr("relay.signal_api.urllib.request.urlopen", urlopen)
+    SignalApi().typing("+1", "+2")
+    with pytest.raises(SignalApiError):
+        SignalApi().send("+1", "+2", "hi")
+    assert waits["send"] >= 120 and waits["typing-indicator"] <= 3  # 76 s seen in production
 
 
 def test_another_users_approval_and_broken_file_are_ignored(tmp_path):
