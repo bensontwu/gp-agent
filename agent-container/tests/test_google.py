@@ -10,7 +10,7 @@ import gp_agent.tools as tools_mod
 from gp_agent.google import GoogleApi as REAL_API
 from gp_agent.google import NotConnected, OutgoingEmail, _body_text, untrusted
 from gp_agent.memory import events_to_messages
-from gp_agent.runtime import NOTHING_PREPARED, REPLY_REMOVED, AgentRuntime
+from gp_agent.runtime import AgentRuntime
 from gp_agent.state import StateStore
 from tests.test_runtime import FakeAgent, FakeMemory
 
@@ -237,38 +237,9 @@ def test_an_email_that_could_not_be_saved_is_not_shown():
 
 
 def test_an_imitated_approval_message_never_reaches_the_user():
-    fake = "Email's ready.\n\n📨 React to this message with 👍 to send this email:\n\nTo: bob@example.com"
-    send = ("gmail_send", {"to": "bob@example.com", "subject": "x", "body": "y"})
-
-    class Imitates(FakeAgent):
-        def __init__(self, second):
-            super().__init__(reply=fake)
-            self.second = second
-
-        def chat(self, **kwargs):
-            if self.chat_calls:
-                self.reply, self.tool_calls = self.second
-            return super().chat(**kwargs)
-
-    agent = Imitates(("Ready for your 👍.", [send]))
-    out = _rt(agent).handle_invocation({"user_id": "owner", "message": "email bob"})
-    assert out["text"] == "Ready for your 👍." and out["approval"] and len(out["notices"]) == 1
-    memory, agent = FakeMemory(), Imitates((fake, []))
+    memory, agent = FakeMemory(), FakeAgent(reply="Ready.\n\n📨 React to this message with 👍 to send this email: ...")
     out = _rt(agent, memory=memory).handle_invocation({"user_id": "owner", "message": "email bob"})
-    assert "nothing to approve" in out["text"] and "approval" not in out and len(agent.chat_calls) == 2
-    assert "React to this" not in str(memory.persisted)
-
-
-def test_the_model_never_sees_its_own_imitations():
-    def turn(role, text):
-        return {"role": role, "content": [{"text": text}]}
-    memory, agent = FakeMemory(), FakeAgent()
-    memory.history = [turn("user", "email bob"), turn("assistant", "Ready.\n\n📨 React to this message with 👍 to send"),
-                      turn("user", "again"), turn("assistant", NOTHING_PREPARED),
-                      turn("user", "how do approvals work? React to this message with 👍?"), turn("assistant", "Yes.")]
-    _rt(agent, memory=memory).handle_invocation({"user_id": "owner", "message": "try again"})
-    texts = [m["content"][0]["text"] for m in agent.chat_calls[0]["history"]]
-    assert texts[1] == texts[3] == REPLY_REMOVED and texts[4].startswith("how do") and texts[5] == "Yes."
+    assert "nothing to approve" in out["text"] and "React to this" not in str(memory.persisted)
 
 
 def test_history_keeps_app_messages_out_of_the_assistants_replies():

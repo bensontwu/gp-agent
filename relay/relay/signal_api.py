@@ -20,12 +20,6 @@ from websockets.sync.client import connect
 logger = logging.getLogger("relay.signal")
 
 
-# After a quiet spell Signal can take over a minute to accept a message. Giving
-# up early loses the timestamp that links the message to its approval.
-SEND_TIMEOUT = 150.0
-TYPING_TIMEOUT = 2.0  # cosmetic: never hold up the reply for it
-
-
 class SignalApiError(RuntimeError):
     pass
 
@@ -87,7 +81,7 @@ class SignalApi:
         body: dict[str, Any] = {"number": account, "recipients": [recipient], "message": text}
         if styled:
             body["text_mode"] = "styled"
-        _, raw = self._request("POST", "/v2/send", body, SEND_TIMEOUT)
+        _, raw = self._request("POST", "/v2/send", body, timeout=150)  # can take over a minute after a quiet spell
         try:
             return int(json.loads(raw)[0]["timestamp"])  # a list: one entry per kind of recipient
         except (ValueError, TypeError, LookupError):
@@ -100,7 +94,7 @@ class SignalApi:
 
     def typing(self, account: str, recipient: str) -> None:
         try:
-            self._request("PUT", f"/v1/typing-indicator/{quote(account)}", {"recipient": recipient}, TYPING_TIMEOUT)
+            self._request("PUT", f"/v1/typing-indicator/{quote(account)}", {"recipient": recipient}, timeout=2)
         except SignalApiError:
             pass  # cosmetic
 

@@ -56,11 +56,6 @@ from gp_privacy.vault import Redaction, VaultClient, privacy_note, redact_and_st
 logger = logging.getLogger("gp_agent.runtime")
 
 NOTHING_PREPARED = "⚠️ I didn't manage to prepare that, so there's nothing to approve yet. Please ask me again."
-RETRY_NOTE = ("\n\n[App check: your reply imitated a message to approve, but no tool was called, so nothing is "
-              "waiting. Call the tool now; the app shows the message itself.]")
-
-REPLY_REMOVED = "[Reply removed: no tool was called, so nothing was prepared.]"
-
 DEFAULT_SEARCH_QUERY = "the user's preferences, people, routines and ongoing plans"
 
 
@@ -92,16 +87,6 @@ def now_hint(now: datetime) -> str:
         f"\n\n[Context: it is now {now:%A, %B %-d, %Y, %-I:%M %p} {now.tzname()} "
         f"(timezone {now.tzinfo}). Reminder times are in this timezone.]"
     )
-
-
-def _without_imitations(history: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """History with imitated messages to approve, and the failures they caused,
-    replaced by a note: the model repeats what its earlier replies did."""
-    return [
-        {"role": "assistant", "content": [{"text": REPLY_REMOVED}]}
-        if m["role"] == "assistant" and any(s in m["content"][0]["text"] for s in (APPROVE, NOTHING_PREPARED)) else m
-        for m in history
-    ]
 
 
 class AgentRuntime:
@@ -222,20 +207,15 @@ class AgentRuntime:
                     news=self._news,
                     write=self._writer(mode, now),
                 )
-                history = _without_imitations(self._memory.recent_turns(user_id, session_id, self._history_turns))
-                prompt = message + mode_note + privacy_note(redactions) + now_hint(now)
-                for note in ("", RETRY_NOTE):
-                    response_text = self._agent.chat(
-                        system_prompt=system_prompt,
-                        history=history,
-                        message=prompt + note,
-                        images=images,
-                        tools=build_tools(ctx),
-                    )
-                    faked = APPROVE in response_text and not ctx.approval
-                    if not faked or ctx.actions:  # never repeat what a tool already did
-                        break
-                if faked:
+                history = self._memory.recent_turns(user_id, session_id, self._history_turns)
+                response_text = self._agent.chat(
+                    system_prompt=system_prompt,
+                    history=history,
+                    message=message + mode_note + privacy_note(redactions) + now_hint(now),
+                    images=images,
+                    tools=build_tools(ctx),
+                )
+                if APPROVE in response_text and not ctx.approval:
                     logger.warning("The reply imitated a message to approve")
                     response_text = NOTHING_PREPARED
         except Exception:  # noqa: BLE001

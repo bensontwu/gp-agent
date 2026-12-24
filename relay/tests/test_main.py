@@ -300,7 +300,7 @@ def test_a_reaction_approves_only_the_message_it_is_on(tmp_path):
 
 def test_the_real_signal_reply_links_a_message_to_its_approval(monkeypatch):
     # Reply captured from signal-cli-rest-api 0.14.10.
-    monkeypatch.setattr(SignalApi, "_request", lambda *a: (201, b'[{"timestamp":"1798148278123"}]'))
+    monkeypatch.setattr(SignalApi, "_request", lambda *a, **k: (201, b'[{"timestamp":"1798148278123"}]'))
     relay = _relay(body=APPROVAL)
     relay.api = SignalApi()
     relay.handle_event(_event("email bob"))

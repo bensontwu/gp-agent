@@ -577,8 +577,7 @@ def _when_text(start: datetime, end: datetime, all_day: bool) -> str:
     return text + ("" if end.date() == start.date() else f"{end:%a %b} {end.day}, ") + f"{end:%H:%M}"
 
 
-# Starts every message that waits for a 👍. The runtime looks for it to catch a
-# reply that only imitates one.
+# In every message that waits for a 👍; the runtime uses it to spot imitations.
 APPROVE = "React to this message with 👍"
 
 
