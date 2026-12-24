@@ -3,7 +3,7 @@ import json
 
 from relay.core import Allowlist
 from relay.main import Relay, ssm_allowlist_loader
-from relay.signal_api import SignalApiError
+from relay.signal_api import SignalApi, SignalApiError
 
 OWNER = "+15551234567"
 
@@ -294,6 +294,16 @@ def test_a_reaction_approves_only_the_message_it_is_on(tmp_path):
     assert relay.api.sent == [(OWNER, "✅ Sent")]
     relay.handle_event(_reaction("👎"))
     assert json.loads(relay.agentcore.calls[1]["payload"])["decision"] == "cancel"
+
+
+def test_the_real_signal_reply_links_a_message_to_its_approval(monkeypatch):
+    # Reply captured from signal-cli-rest-api 0.14.10.
+    monkeypatch.setattr(SignalApi, "_request", lambda *a: (201, b'[{"timestamp":"1798148278123"}]'))
+    relay = _relay(body=APPROVAL)
+    relay.api = SignalApi()
+    relay.handle_event(_event("email bob"))
+    relay.handle_event(_reaction(target=1798148278123))
+    assert json.loads(relay.agentcore.calls[1]["payload"])["approval_id"] == "a" * 24
 
 
 def test_another_users_approval_and_broken_file_are_ignored(tmp_path):

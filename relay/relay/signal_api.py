@@ -82,8 +82,8 @@ class SignalApi:
             body["text_mode"] = "styled"
         _, raw = self._request("POST", "/v2/send", body)
         try:
-            return int(json.loads(raw or b"{}").get("timestamp"))
-        except (ValueError, TypeError, AttributeError):
+            return int(json.loads(raw)[0]["timestamp"])  # a list: one entry per kind of recipient
+        except (ValueError, TypeError, LookupError):
             return None
 
     def remote_delete(self, account: str, recipient: str, timestamp: int) -> None:
