@@ -7,6 +7,7 @@ import os
 from typing import Any, Optional
 
 CALENDAR = "calendar"
+EMAIL = "email"
 
 
 class CheckStore:

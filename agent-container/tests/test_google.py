@@ -98,7 +98,7 @@ class FakeChecks:
 def _rt(agent, memory=None, auth=None, state=None, checks=None):
     return AgentRuntime(memory=memory or FakeMemory(), agent=agent, base_persona="P", model_id="m",
                         google=auth or FakeAuth(), state=state or StateStore(FakeTable()),
-                        check_store=checks or FakeChecks("calendar"), timezone_name="America/Los_Angeles")
+                        check_store=checks or FakeChecks("calendar", "email"), timezone_name="America/Los_Angeles")
 
 
 def test_not_connected_appends_the_link_verbatim():

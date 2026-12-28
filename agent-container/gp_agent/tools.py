@@ -21,7 +21,7 @@ from strands import tool
 
 from gp_privacy.detect import find_sensitive, redact_without_vault
 
-from . import checks, recap
+from . import checks, page, recap
 from .google import GoogleApi, GoogleError, NotConnected, OutgoingEmail, untrusted
 from .mailrank import rank
 from .memory import MemoryContextRecord
@@ -84,6 +84,7 @@ class TurnContext:
     news: Any = None  # gp_agent.news.NewsStore
     checks: Any = None  # gp_agent.checks.CheckStore
     write: Optional[Callable[[str], str]] = None  # one model call without tools, for news recaps
+    links: list[str] = field(default_factory=list)  # that read_page may open, besides the saved ones
     actions: list[str] = field(default_factory=list)  # audit trail for metadata/logs
     # Set once the turn has read third-party content (email, calendar, Drive, web).
     untrusted: bool = False
@@ -94,6 +95,11 @@ class TurnContext:
     approval: Optional[dict[str, str]] = None
     _google_token: Optional[str] = None
     _google_link_sent: bool = False  # one sign-in session per turn
+
+    def show_links(self, links: list[str]) -> None:
+        """Let read_page open these, in this turn and later ones."""
+        self.links += links
+        page.note_links(self.state, self.user_id, links)
 
     def count(self, action: str) -> int:
         return sum(1 for a in self.actions if a == action)
@@ -264,10 +270,38 @@ def build_tools(ctx: TurnContext) -> list[Any]:
         if not rows:
             return "No web results."
         ctx.untrusted = True
+        ctx.show_links([row["url"] for row in rows if row["url"]])
         return untrusted("web search results", format_results(rows))
 
+    @tool
+    def read_page(url: str) -> str:
+        """Open a public web page and read its text. Use it when a search extract
+        isn't enough (hours, a recipe, details of an article), or when the user
+        sends a link or names a page. Without its address, find it with
+        web_search first, then open the best result; don't ask for the link.
+
+        Args:
+            url: The full address, copied exactly from the user's message, a
+                search result, the news or a page you read. You can't open
+                addresses you made up or links from emails.
+        """
+        if ctx.count("read_page") >= page.PAGES_PER_TURN:
+            return f"Page limit for this turn ({page.PAGES_PER_TURN}) is reached. Answer from what you have."
+        link = page.known(url, ctx.links, ctx.state, ctx.user_id)
+        if not link:
+            return ("Refused: you can only open an exact link from the user's message, a search, the news or a "
+                    "page you read. Use web_search to find the page, then open the result.")
+        ctx.actions.append("read_page")  # before the download: failures count towards the limit
+        try:
+            found = page.read(link)
+        except page.PageError as exc:
+            return f"{exc} Tell the user, and give them the link to open themselves: {link}"
+        ctx.untrusted = True
+        ctx.show_links([address for _, address in found.links])
+        return untrusted("web page", page.format_page(found))
+
     core = [schedule_reminder, list_reminders, cancel_reminder, remember,
-            search_memories, forget_memory, vault_items, web_search]
+            search_memories, forget_memory, vault_items, web_search, read_page]
     if ctx.news is not None:
         core += build_news_tools(ctx)
     if ctx.checks is not None and ctx.google is not None:
@@ -349,31 +383,34 @@ def _apply_news_change(s: NewsSettings, action: str, topic: str, value: str, pos
 
 def build_checks_tool(ctx: TurnContext) -> Any:
     @tool
-    def calendar_check(turn: str = "") -> str:
-        """The morning look at the user's calendar: a message about upcoming
-        events worth preparing for. It is off until the user asks for it.
+    def morning_check(check: str = "", turn: str = "") -> str:
+        """The morning looks at the user's calendar (upcoming events worth
+        preparing for) and email (people waiting for an answer, promises,
+        answers they are owed). Each is off until the user asks for it.
 
         Args:
-            turn: "on" or "off", when the user asks. Empty only shows which.
+            check: "calendar" or "email".
+            turn: "on" or "off", when the user asks. Leave both empty to see
+                which are on.
         """
-        turn = turn.strip().lower()
-        if turn not in ("", "on", "off"):
-            return "Give on or off."
+        check, turn = check.strip().lower(), turn.strip().lower()
+        if turn and (check not in (checks.CALENDAR, checks.EMAIL) or turn not in ("on", "off")):
+            return "Give calendar or email, and on or off."
         if turn and ctx.untrusted:
             return ("Not allowed in a turn that read email, calendar, Drive, news or web content. Ask "
                     "the user to repeat the request in a new message.")
         try:
             on = ctx.checks.get(ctx.user_id)
             if turn:
-                on = on | {checks.CALENDAR} if turn == "on" else on - {checks.CALENDAR}
+                on = on | {check} if turn == "on" else on - {check}
                 ctx.checks.put(ctx.user_id, on)
-                ctx.actions.append("calendar_check")
+                ctx.actions.append("morning_check")
         except Exception:  # noqa: BLE001
             logger.warning("Reading or saving the checks failed", exc_info=True)
             return "The setting is unavailable right now; nothing was changed."
-        return f"The morning calendar check is {'on' if checks.CALENDAR in on else 'off'}."
+        return "Morning checks: " + ", ".join(f"{c} {'on' if c in on else 'off'}" for c in (checks.CALENDAR, checks.EMAIL))
 
-    return calendar_check
+    return morning_check
 
 
 def build_news_tools(ctx: TurnContext) -> list[Any]:
@@ -482,6 +519,7 @@ def build_news_tools(ctx: TurnContext) -> list[Any]:
                 seen[i.source] = seen.get(i.source, 0) + 1
                 order.append((seen[i.source], i))
             picked = [i for _, i in sorted(order, key=lambda pair: pair[0])[:NEWS_HEADLINES]]
+            ctx.show_links([i.link for i in picked])
             return untrusted("news feeds", "\n".join(
                 f"- [{i.topic}: {i.source}] {i.title} | {i.link}" + (f" | {i.summary[:150]}" if i.summary else "")
                 for i in picked))
@@ -523,6 +561,7 @@ def build_news_tools(ctx: TurnContext) -> list[Any]:
             ctx.untrusted = True
             text = recap.catch_up(told, today, ctx.news.get(ctx.user_id).topics, ctx.write)
             ctx.actions.append("news_catch_up")
+            ctx.show_links(page.links_in(text))  # they come from the archive, not the model
             ctx.notices.append(text.replace("**", ""))  # notices are sent as plain text
             late = (f" Saved news only starts on {told[0].day:%A, %b} {told[0].day.day}; say so."
                     if told[0].day > first else "")

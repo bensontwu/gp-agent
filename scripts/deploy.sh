@@ -92,6 +92,7 @@ daily_cron() {
   printf 'cron(%d %d * * ? *)' "$((10#${BASH_REMATCH[2]}))" "$((10#${BASH_REMATCH[1]}))"
 }
 CALENDAR_CHECK_CRON="$(daily_cron CALENDAR_CHECK_TIME "${CALENDAR_CHECK_TIME:-8:00}")"
+EMAIL_CHECK_CRON="$(daily_cron EMAIL_CHECK_TIME "${EMAIL_CHECK_TIME:-8:10}")"
 NEWS_DIGEST_CRON="$(daily_cron NEWS_DIGEST_TIME "${NEWS_DIGEST_TIME:-8:05}")"
 MEMORY_RECORD_EXPIRY_DAYS="${MEMORY_RECORD_EXPIRY_DAYS:-365}"
 EVENT_EXPIRY_DAYS="${EVENT_EXPIRY_DAYS:-30}"
@@ -341,6 +342,7 @@ stage_deploy_stack() {
       "MemoryModelId=${MEMORY_MODEL_ID}" \
       "UserTimezone=${USER_TIMEZONE}" \
       "CalendarCheckTime=${CALENDAR_CHECK_CRON}" \
+      "EmailCheckTime=${EMAIL_CHECK_CRON}" \
       "NewsDigestTime=${NEWS_DIGEST_CRON}" \
       "MemoryRecordExpiryDays=${MEMORY_RECORD_EXPIRY_DAYS}" \
       "EventExpiryDays=${EVENT_EXPIRY_DAYS}" \

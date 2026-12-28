@@ -269,6 +269,7 @@ hosted ConsentPortal needs an inbound IdP, which is overkill for one user.
 |---|---|
 | `gmail_search`, `gmail_find`, `gmail_read`, `calendar_events`, `drive_search`, `drive_read` | Allowed. Marks the turn untrusted; results are masked and wrapped in `<untrusted_data>` |
 | `web_search` (AgentCore `InvokeWebSearch`, 3 per turn) | Allowed. Same untrusted handling; queries containing vault placeholders or sensitive numbers are refused |
+| `read_page` (plain download, 3 per turn) | Allowed, for links from the user, a search, the news or a page just read; never an address the model wrote or a link from email. Public addresses only. Same untrusted handling |
 | `gmail_draft`, `calendar_add` (own calendar, `sendUpdates=none`, no attendees) | Allowed; a notice in the reply says what happened |
 | `gmail_send` | Stored with its own id (1 hour). Your 👍 on the message showing it sends exactly that email, without the model; 👎 cancels |
 | `calendar_change` (move, rename, edit; `sendUpdates=none`) | Same 👍 flow, showing the current time and the change. Refused when someone else organizes the event. No deleting, no guest changes |
@@ -279,9 +280,17 @@ Nothing is stored. It can only rank what Gmail's own search returned.
 
 **Morning calendar check.** An EventBridge schedule runs `calendar-check` at 8:00
 local time (`CALENDAR_CHECK_TIME`). It is off until the user turns it on with the
-`calendar_check` tool. The runtime reads the next 14 days, drops frequent repeats, declined
+`morning_check` tool. The runtime reads the next 14 days, drops frequent repeats, declined
 events and anything already mentioned, and the model (no tools) picks what needs
 preparing for. Most days it sends nothing. A message containing a link is dropped.
+
+**Morning email check.** `email-check` runs at 8:10 (`EMAIL_CHECK_TIME`;
+`gp_agent/email_check.py`), once the user turns it on with `morning_check`.
+It reads two weeks of inbox and sent conversations and raises at most three:
+someone waiting for an answer, a promise with no sign it was kept, or an answer
+the owner is still owed. Code
+decides who wrote last and drops bulk mail; the model has no tools. Each
+conversation is raised once, unless it gets a new message.
 
 **Morning news digest.** `news-digest` runs at 8:05 local time (`NEWS_DIGEST_TIME`), one
 section per topic. A new user has no topics, and gets no digest until they add one.

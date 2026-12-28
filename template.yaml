@@ -29,6 +29,14 @@ Parameters:
       When the calendar check runs, in UserTimezone. It does nothing for a user
       who hasn't turned it on in the chat.
 
+  EmailCheckTime:
+    Type: String
+    Default: cron(10 8 * * ? *)
+    AllowedPattern: '^cron\(.+\)$'
+    Description: >
+      When the email check runs, in UserTimezone. It does nothing for a user
+      who hasn't turned it on in the chat.
+
   NewsDigestTime:
     Type: String
     Default: cron(5 8 * * ? *)
@@ -966,6 +974,25 @@ Resources:
         Arn: !GetAtt CronLambda.Arn
         RoleArn: !GetAtt CronSchedulerRole.Arn
         Input: '{"user_ids": ["owner"], "task_type": "calendar-check"}'
+        RetryPolicy:
+          MaximumRetryAttempts: 3
+          MaximumEventAgeInSeconds: 3600
+
+  # The morning email check (gp_agent/email_check.py): unanswered questions,
+  # promises the owner made, and answers the owner is owed.
+  EmailCheckSchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: !Sub '${AWS::StackName}-email-check'
+      GroupName: !Ref CronSchedulerGroup
+      ScheduleExpression: !Ref EmailCheckTime
+      ScheduleExpressionTimezone: !Ref UserTimezone
+      FlexibleTimeWindow:
+        Mode: 'OFF'
+      Target:
+        Arn: !GetAtt CronLambda.Arn
+        RoleArn: !GetAtt CronSchedulerRole.Arn
+        Input: '{"user_ids": ["owner"], "task_type": "email-check"}'
         RetryPolicy:
           MaximumRetryAttempts: 3
           MaximumEventAgeInSeconds: 3600

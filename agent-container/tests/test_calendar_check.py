@@ -69,11 +69,11 @@ def test_off_until_the_user_turns_it_on():
     checks = FakeChecks()
     out, agent, _ = _check(checks=checks)
     assert out["ok"] and out["text"] == "" and not agent.reminder_calls
-    agent = FakeAgent(tool_calls=[("calendar_check", {}), ("calendar_check", {"turn": "on"})])
+    agent = FakeAgent(tool_calls=[("morning_check", {}), ("morning_check", {"check": "calendar", "turn": "on"})])
     _rt(agent, checks=checks).handle_invocation({"user_id": "owner", "message": "check my calendar every morning"})
-    assert "is off" in agent.tool_results[0] and "is on" in agent.tool_results[1]
+    assert "calendar off" in agent.tool_results[0] and "calendar on, email off" in agent.tool_results[1]
     assert _check(checks=checks)[0]["text"]
-    agent = FakeAgent(tool_calls=[("calendar_events", {"start_date": "2026-12-14"}), ("calendar_check", {"turn": "off"})])
+    agent = FakeAgent(tool_calls=[("calendar_events", {"start_date": "2026-12-14"}), ("morning_check", {"check": "calendar", "turn": "off"})])
     _rt(agent, checks=checks).handle_invocation({"user_id": "owner", "message": "what's on?"})
     assert agent.tool_results[1].startswith("Not allowed") and checks.on == {"calendar"}
 
@@ -167,7 +167,7 @@ def test_events_may_be_named_by_title():
 def test_expired_sign_in_is_mentioned_once_a_week():
     state = StateStore(FakeTable())
     out, _, _ = _check(state=state, auth=FakeAuth(connected=False))
-    assert out["text"] == cc.SIGN_IN_MESSAGE
+    assert out["text"] == cc.SIGN_IN_MESSAGE.format(what="calendar")
     record = state.get_daily("calcheck", "owner")
     state.put_daily("calcheck", "owner", {**record, "date": "2026-01-01"})
     assert _check(state=state, auth=FakeAuth(connected=False))[0]["text"] == ""

@@ -39,7 +39,8 @@ from zoneinfo import ZoneInfo
 from .config import CRON_INVOCATION_TYPE, DEFAULT_TIMEZONE, HISTORY_TURNS
 from .identity import is_valid_user_id
 from .memory import AgentMemory, assemble_memory_context, render_memory_context
-from .persona import build_system_prompt
+from .page import links_in
+from .persona import NEWS_PERSONA, build_system_prompt
 from .persona_mode import (
     InMemoryModeStore,
     ModeStore,
@@ -47,7 +48,7 @@ from .persona_mode import (
     detect_mode_command,
     mode_change_note,
 )
-from . import calendar_check, checks, news, recap
+from . import calendar_check, checks, email_check, news, recap
 from .scheduling import ReminderScheduler, build_cron_nudge_prompt, interpret_cron_response
 from .google import OutgoingEmail
 from .tools import APPROVE, Permissions, TurnContext, build_tools
@@ -177,6 +178,8 @@ class AgentRuntime:
 
         if is_cron and task_type == calendar_check.TASK_TYPE:
             return self._check_calendar(user_id, mode)
+        if is_cron and task_type == email_check.TASK_TYPE:
+            return self._check_email(user_id, mode)
         if is_cron and task_type == news.TASK_TYPE:
             return self._news_digest(user_id, mode)
 
@@ -208,9 +211,12 @@ class AgentRuntime:
                     state=self._state,
                     news=self._news,
                     checks=self._checks,
-                    write=self._writer(mode, now),
+                    write=self._writer(now),
                 )
                 history = self._memory.recent_turns(user_id, session_id, self._history_turns)
+                # Links the user sent, not those in Andy's replies: he could have made one up.
+                ctx.links = links_in("\n".join([message, *(
+                    block.get("text", "") for m in history if m["role"] == "user" for block in m["content"])]))
                 response_text = self._agent.chat(
                     system_prompt=system_prompt,
                     history=history,
@@ -310,10 +316,7 @@ class AgentRuntime:
                 events = GoogleApi(self._google.access_token(user_id)).calendar_events(
                     *calendar_check.window(now), limit=250)
             except (NotConnected, PermissionError):
-                last = mentioned.get(calendar_check.SIGN_IN_AGAIN)
-                if not last or (now.date() - date.fromisoformat(last)).days >= calendar_check.SIGN_IN_GAP_DAYS:
-                    mentioned[calendar_check.SIGN_IN_AGAIN] = today
-                    text = calendar_check.SIGN_IN_MESSAGE
+                text = calendar_check.sign_in_notice("calendar", mentioned, now.date())
             else:
                 found = calendar_check.candidates(events, mentioned, now)
                 if found:
@@ -335,6 +338,46 @@ class AgentRuntime:
             self._save_daily_message(user_id, now, "calendar check", text)
         return self._daily_result(calendar_check.TASK_TYPE, text)
 
+    def _check_email(self, user_id: str, mode: PersonaMode) -> dict[str, Any]:
+        """The morning email check (see :mod:`gp_agent.email_check`)."""
+        from .google import GoogleApi, NotConnected
+
+        if self._google is None or self._state is None or self._checks is None:
+            return self._daily_result(email_check.TASK_TYPE, "")
+        now = datetime.now(self._tz)
+        today = now.date().isoformat()
+        try:
+            on = self._checks.get(user_id)
+            if checks.EMAIL not in on:
+                return self._daily_result(email_check.TASK_TYPE, "")
+            record = self._state.get_daily("mailcheck", user_id)
+            if record["date"] == today:  # a retry
+                return self._daily_result(email_check.TASK_TYPE, record["text"])
+            mentioned = {k: d for k, d in record["mentioned"].items()
+                         if (now.date() - date.fromisoformat(d)).days < 45}
+            text = ""
+            try:
+                threads = GoogleApi(self._google.access_token(user_id)).gmail_threads(
+                    email_check.QUERIES, email_check.THREADS_PER_QUERY)
+            except (NotConnected, PermissionError):
+                threads = []
+                if checks.CALENDAR not in on:  # else that check says so
+                    text = calendar_check.sign_in_notice("email", mentioned, now.date())
+            found = email_check.candidates(threads, mentioned, now)
+            if found:
+                ask = self._writer(now, self._personas[mode])
+                picks = email_check.parse_reply(ask(email_check.build_prompt(found)), found)
+                mentioned.update({c.key: today for c, _ in picks})
+                text, _ = redact_and_store("\n\n".join(m for _, m in picks), user_id, self._vault)
+            logger.info("Email check: threads=%d considered=%d", len(threads), len(found))
+            self._state.put_daily("mailcheck", user_id, {"mentioned": mentioned, "date": today, "text": text})
+        except Exception:  # noqa: BLE001
+            logger.exception("Email check failed")
+            return error_envelope("AGENT_ERROR", "The email check failed.")
+        if text:
+            self._save_daily_message(user_id, now, "email check", text)
+        return self._daily_result(email_check.TASK_TYPE, text)
+
     def _news_digest(self, user_id: str, mode: PersonaMode) -> dict[str, Any]:
         """The morning news digest (see :mod:`gp_agent.news`)."""
         if self._news is None or self._state is None:
@@ -353,10 +396,11 @@ class AgentRuntime:
             told, offered = record.get("told", []), record.get("offered", "")
             text = ""
             if settings.topics:
-                ask = self._writer(mode, now)
+                ask = self._writer(now)
                 items, unread = news.fetch_all(settings.topics, now)
                 items = [i for i in items if i.link not in sent]
-                stories = news.find_stories(items, settings.topics, told, ask)
+                stories = news.find_stories(items, settings.topics, told,
+                                            self._writer(now, self._personas[mode]))
                 recap.archive_day(self._state, user_id, now.date(), stories, settings.topics)
                 days = []
                 if settings.recap_day == recap.WEEKDAYS[now.weekday()]:
@@ -383,10 +427,9 @@ class AgentRuntime:
             self._save_daily_message(user_id, now, "news digest", text)
         return self._daily_result(news.TASK_TYPE, text)
 
-    def _writer(self, mode: PersonaMode, now: datetime) -> Callable[[str], str]:
-        """One model call without tools or memories, for writing about news."""
-        system_prompt = build_system_prompt(self._personas[mode], "")
-        return lambda prompt: self._agent.compose_reminder(system_prompt=system_prompt, message=prompt + now_hint(now))
+    def _writer(self, now: datetime, persona: str = NEWS_PERSONA) -> Callable[[str], str]:
+        """One model call without tools or memories, for the news and the email check."""
+        return lambda prompt: self._agent.compose_reminder(system_prompt=persona, message=prompt + now_hint(now))
 
     def _save_daily_message(self, user_id: str, now: datetime, what: str, text: str) -> None:
         # History only (never extracted): lets the user answer the message.

@@ -18,6 +18,7 @@ addresses come from chat, so only public addresses are ever fetched.
 from __future__ import annotations
 
 import html
+import http.client
 import ipaddress
 import json
 import logging
@@ -192,12 +193,47 @@ class _PublicRedirects(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+def _check_peer(connection: http.client.HTTPConnection) -> None:
+    """A name can point somewhere else by the time it is used, so look again."""
+    if not ipaddress.ip_address(connection.sock.getpeername()[0].split("%")[0]).is_global:
+        connection.close()
+        raise FeedError("That address isn't on the public internet.")
+
+
+class _PublicHTTP(http.client.HTTPConnection):
+    def connect(self) -> None:
+        super().connect()
+        _check_peer(self)
+
+
+class _PublicHTTPS(http.client.HTTPSConnection):
+    def connect(self) -> None:
+        super().connect()
+        _check_peer(self)
+
+
+class _PublicHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):  # noqa: ANN001
+        return self.do_open(_PublicHTTP, req)
+
+
+class _PublicHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):  # noqa: ANN001
+        return self.do_open(_PublicHTTPS, req)
+
+
+def public_opener(name: str) -> urllib.request.OpenerDirector:
+    """Opens public addresses only, redirects included. ``name`` tells sites who asks."""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _PublicRedirects(),
+                                         _PublicHTTPHandler(), _PublicHTTPSHandler())
+    opener.addheaders = [("User-Agent", f"Mozilla/5.0 (compatible; {name})")]
+    return opener
+
+
 def _download(url: str) -> bytes:
     check_public_url(url)
-    request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (compatible; feed reader)"})
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _PublicRedirects())
     try:
-        with opener.open(request, timeout=FETCH_TIMEOUT_SECONDS) as response:
+        with public_opener("feed reader").open(url, timeout=FETCH_TIMEOUT_SECONDS) as response:
             data = response.read(MAX_FEED_BYTES + 1)
     except FeedError:
         raise
@@ -563,7 +599,19 @@ def find_stories(items: list[Item], topics: list[dict[str, Any]], told: list[str
 
 def write_paragraphs(sections: list[Section], ask: Callable[[str], str]) -> list[str]:
     with ThreadPoolExecutor(max_workers=MAX_TOPICS) as pool:
-        return list(pool.map(lambda s: ask(build_paragraph_prompt(s)) if s.stories else "", sections))
+        return list(pool.map(lambda s: drop_repeats(ask(build_paragraph_prompt(s))) if s.stories else "", sections))
+
+
+def drop_repeats(paragraph: str) -> str:
+    """Without the sentences whose telling words were all in an earlier one."""
+    kept, before = [], []
+    for sentence in re.split(r"(?<=[.!?])\s+(?=[A-Z])", paragraph.strip()):
+        mine = words(sentence)
+        if len(mine) >= 4 and any(mine <= earlier for earlier in before):
+            continue
+        kept.append(sentence)
+        before.append(mine)
+    return " ".join(kept)
 
 
 def _clock(item: Item) -> str:
@@ -571,8 +619,9 @@ def _clock(item: Item) -> str:
 
 
 def build_paragraph_prompt(section: Section) -> str:
+    # Without the stories' labels: a wrong one ("signs" for "will sign") was repeated.
     listing = "\n\n".join(
-        f"Story {n}: {s.label}\n" + "\n".join(
+        f"Story {n}:\n" + "\n".join(
             f"- [{i.source}{_clock(i)}] {i.title}" + (f" | {i.summary}" if i.summary else "") for i in s.items[:5])
         for n, s in enumerate(section.stories, 1))
     return (

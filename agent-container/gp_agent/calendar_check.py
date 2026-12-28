@@ -35,11 +35,21 @@ REPEAT_GAP_DAYS = 3
 SIGN_IN_AGAIN = "sign-in"  # state key: when we last said Google needs sign-in
 SIGN_IN_GAP_DAYS = 7
 SIGN_IN_MESSAGE = (
-    "I couldn't check your calendar this morning because I'm not signed in to your Google account. "
+    "I couldn't check your {what} this morning because I'm not signed in to your Google account. "
     "Ask me what's on your calendar and I'll send you a fresh sign-in link."
 )
 
-_LINK_RE = re.compile(r"https?://|www\.|\b[\w-]+\.(?:com|net|org|io|co|app|example|link|xyz|info)\b", re.IGNORECASE)
+
+def sign_in_notice(what: str, mentioned: dict[str, str], today: date) -> str:
+    """Say so once a week; ``mentioned`` remembers when."""
+    last = mentioned.get(SIGN_IN_AGAIN)
+    if last and (today - date.fromisoformat(last)).days < SIGN_IN_GAP_DAYS:
+        return ""
+    mentioned[SIGN_IN_AGAIN] = today.isoformat()
+    return SIGN_IN_MESSAGE.format(what=what)
+
+
+LINK_RE = re.compile(r"https?://|www\.|\b[\w-]+\.(?:com|net|org|io|co|app|example|link|xyz|info)\b", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -144,7 +154,7 @@ def parse_reply(text: str, found: list[Candidate]) -> list[tuple[Candidate, str]
         if kind not in KINDS or (event.days > EARLIEST_DAYS and kind != "travel"):
             continue
         # Links could only have come from the event text, i.e. from someone else.
-        if message and not _LINK_RE.search(message) and all(event is not c for c, _ in picks):
+        if message and not LINK_RE.search(message) and all(event is not c for c, _ in picks):
             picks.append((event, message[:MAX_MESSAGE_CHARS]))
     if not recognized:
         raise ValueError("the reply names no listed event")  # not the same as a quiet day

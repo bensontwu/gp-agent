@@ -78,7 +78,7 @@ Andy starts blank: no news topics, no daily messages and no saved facts.
 | What | Where |
 | --- | --- |
 | News topics, their order, focus and sites, the weekly review day, digest on or off | In the chat: "add Formula 1 to my news" |
-| Morning calendar check on or off | In the chat: "check my calendar every morning" |
+| Morning calendar check and email check, each on or off | In the chat: "check my calendar every morning" |
 | Reminders and saved facts | In the chat |
 | Timezone, the times of the daily messages, models, retention, budget | `.env` (see `.env.example`), then deploy |
 | Name, personality and rules | `agent-container/*.md`, then deploy |
