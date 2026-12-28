@@ -278,17 +278,19 @@ matches and ranks their full text with SQLite FTS5 (BM25, stemming) in memory.
 Nothing is stored. It can only rank what Gmail's own search returned.
 
 **Morning calendar check.** An EventBridge schedule runs `calendar-check` at 8:00
-local time. The runtime reads the next 14 days, drops frequent repeats, declined
+local time (`CALENDAR_CHECK_TIME`). It is off until the user turns it on with the
+`calendar_check` tool. The runtime reads the next 14 days, drops frequent repeats, declined
 events and anything already mentioned, and the model (no tools) picks what needs
 preparing for. Most days it sends nothing. A message containing a link is dropped.
 
-**Morning news digest.** `news-digest` runs at 8:05 local time, one section per topic.
+**Morning news digest.** `news-digest` runs at 8:05 local time (`NEWS_DIGEST_TIME`), one
+section per topic. A new user has no topics, and gets no digest until they add one.
 The runtime fetches each topic's RSS/Atom sites (public addresses only), or a Bing
 news search for topics without sites. The model (no tools) groups items into stories
 and tags their topics and impact (1 to 5); code puts each story in the first topic it
 fits. A topic summarizes 4 stories, up to 6 when that many score 4 or 5; more are named
 under "Also". Minor stories (2) only fill a quiet topic, and trivia (1) is dropped. It ranks by impact,
-number of trusted newsrooms, all outlets, preferred sites, then recency, and adds
+number of trusted newsrooms (known ones and the sites the user added), all outlets, preferred sites, then recency, and adds
 titles and links from the feeds (a preferred site's, else a trusted one, without a known
 paywall if possible); the model
 writes a paragraph per topic. Topics live in the user-settings table and change
@@ -404,7 +406,7 @@ Record this table in `docs/threat-model.md`.
      `search_memories`, `forget_memory`; they replace the `[[SCHEDULE]]` tags and
      the extraction pass. Each tool is bound to the turn's user; state changes are
      gated on the user's own message (keywords), not on the model.
-   - Local time: `USER_TIMEZONE` (default `America/Los_Angeles`) in the message
+   - Local time: `USER_TIMEZONE` (default `UTC`) in the message
      context and on every schedule (`ScheduleExpressionTimezone`).
    - A turn that deletes memories is not persisted, so extraction can't re-learn
      the fact from the request itself.

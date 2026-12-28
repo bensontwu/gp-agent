@@ -462,7 +462,7 @@ def main() -> None:
         runtime_arn=os.environ["AGENTCORE_RUNTIME_ARN"],
         queue_url=os.environ["OUTBOUND_QUEUE_URL"],
         stack_name=os.environ.get("STACK_NAME", "gp-agent"),
-        timezone_name=os.environ.get("USER_TIMEZONE", "America/Los_Angeles"),
+        timezone_name=os.environ.get("USER_TIMEZONE", "UTC"),
         profile_name=os.environ.get("SIGNAL_PROFILE_NAME", "Andy"),
         pending_deletes_path=os.environ.get("PENDING_DELETES_FILE"),
         approvals_path=os.environ.get("APPROVALS_FILE"),

@@ -15,11 +15,27 @@ Parameters:
 
   UserTimezone:
     Type: String
-    Default: America/Los_Angeles
+    Default: UTC
     AllowedPattern: '^[A-Za-z]+(/[A-Za-z0-9_+-]+){0,2}$|^UTC$'
     Description: >
       The owner's IANA timezone. Andy is told the local time each turn and
       reminders are scheduled in it (daylight saving handled by EventBridge).
+
+  CalendarCheckTime:
+    Type: String
+    Default: cron(0 8 * * ? *)
+    AllowedPattern: '^cron\(.+\)$'
+    Description: >
+      When the calendar check runs, in UserTimezone. It does nothing for a user
+      who hasn't turned it on in the chat.
+
+  NewsDigestTime:
+    Type: String
+    Default: cron(5 8 * * ? *)
+    AllowedPattern: '^cron\(.+\)$'
+    Description: >
+      When the news digest runs, in UserTimezone. It does nothing for a user
+      without news topics.
 
   MemoryModelId:
     Type: String
@@ -942,7 +958,7 @@ Resources:
     Properties:
       Name: !Sub '${AWS::StackName}-calendar-check'
       GroupName: !Ref CronSchedulerGroup
-      ScheduleExpression: cron(0 8 * * ? *)
+      ScheduleExpression: !Ref CalendarCheckTime
       ScheduleExpressionTimezone: !Ref UserTimezone
       FlexibleTimeWindow:
         Mode: 'OFF'
@@ -960,7 +976,7 @@ Resources:
     Properties:
       Name: !Sub '${AWS::StackName}-news-digest'
       GroupName: !Ref CronSchedulerGroup
-      ScheduleExpression: cron(5 8 * * ? *)
+      ScheduleExpression: !Ref NewsDigestTime
       ScheduleExpressionTimezone: !Ref UserTimezone
       FlexibleTimeWindow:
         Mode: 'OFF'

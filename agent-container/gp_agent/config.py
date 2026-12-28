@@ -21,7 +21,7 @@ USER_TIMEZONE_ENV = "USER_TIMEZONE"
 DEFAULT_MODEL_ID = "us.anthropic.claude-haiku-4-5-20251001-v1:0"
 DEFAULT_PROMPT_CACHE = True
 # The owner's IANA timezone: reminders and "now" are local wall-clock times.
-DEFAULT_TIMEZONE = "America/Los_Angeles"
+DEFAULT_TIMEZONE = "UTC"
 
 # --- Conversation -----------------------------------------------------------------
 # Earlier turns of the current session replayed to the model (one turn = the

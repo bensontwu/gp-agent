@@ -11,9 +11,10 @@ import pytest
 
 import gp_agent.google as google_mod
 from gp_agent import calendar_check as cc
+from gp_agent.checks import CheckStore
 from gp_agent.google import GoogleApi, GoogleError
 from gp_agent.state import StateStore
-from tests.test_google import FakeAuth, FakeTable, _rt
+from tests.test_google import FakeAuth, FakeChecks, FakeTable, _rt
 from tests.test_runtime import FakeAgent, FakeMemory
 
 TZ = ZoneInfo("America/Los_Angeles")
@@ -62,6 +63,34 @@ def test_nudge_is_sent_and_can_be_answered_but_never_extracted():
     assert "<untrusted_data" in agent.reminder_calls[0] and agent.chat_calls == []
     assert memory.extract_flags == [False]
     assert memory.persisted[0][1].startswith("signal-owner-")
+
+
+def test_off_until_the_user_turns_it_on():
+    checks = FakeChecks()
+    out, agent, _ = _check(checks=checks)
+    assert out["ok"] and out["text"] == "" and not agent.reminder_calls
+    agent = FakeAgent(tool_calls=[("calendar_check", {}), ("calendar_check", {"turn": "on"})])
+    _rt(agent, checks=checks).handle_invocation({"user_id": "owner", "message": "check my calendar every morning"})
+    assert "is off" in agent.tool_results[0] and "is on" in agent.tool_results[1]
+    assert _check(checks=checks)[0]["text"]
+    agent = FakeAgent(tool_calls=[("calendar_events", {"start_date": "2026-12-14"}), ("calendar_check", {"turn": "off"})])
+    _rt(agent, checks=checks).handle_invocation({"user_id": "owner", "message": "what's on?"})
+    assert agent.tool_results[1].startswith("Not allowed") and checks.on == {"calendar"}
+
+
+def test_checks_are_kept_beside_the_other_settings():
+    class Table:
+        item = {"user_id": "owner", "news": "{}"}
+
+        def get_item(self, Key, ConsistentRead):
+            return {"Item": self.item}
+
+        def update_item(self, Key, UpdateExpression, ExpressionAttributeValues):
+            self.item["checks"] = ExpressionAttributeValues[":c"]
+    store = CheckStore(Table())
+    assert store.get("owner") == set()
+    store.put("owner", {"calendar"})
+    assert store.get("owner") == {"calendar"} and Table.item["news"] == "{}"
 
 
 def test_same_conversation_id_as_the_relay():

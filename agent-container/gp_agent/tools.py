@@ -21,7 +21,7 @@ from strands import tool
 
 from gp_privacy.detect import find_sensitive, redact_without_vault
 
-from . import recap
+from . import checks, recap
 from .google import GoogleApi, GoogleError, NotConnected, OutgoingEmail, untrusted
 from .mailrank import rank
 from .memory import MemoryContextRecord
@@ -82,6 +82,7 @@ class TurnContext:
     google: Any = None  # gp_agent.google.GoogleAuth
     state: Any = None  # gp_agent.state.StateStore
     news: Any = None  # gp_agent.news.NewsStore
+    checks: Any = None  # gp_agent.checks.CheckStore
     write: Optional[Callable[[str], str]] = None  # one model call without tools, for news recaps
     actions: list[str] = field(default_factory=list)  # audit trail for metadata/logs
     # Set once the turn has read third-party content (email, calendar, Drive, web).
@@ -269,6 +270,8 @@ def build_tools(ctx: TurnContext) -> list[Any]:
             search_memories, forget_memory, vault_items, web_search]
     if ctx.news is not None:
         core += build_news_tools(ctx)
+    if ctx.checks is not None and ctx.google is not None:
+        core.append(build_checks_tool(ctx))
     if ctx.google is None:
         return core
     return core + build_google_tools(ctx)
@@ -344,6 +347,35 @@ def _apply_news_change(s: NewsSettings, action: str, topic: str, value: str, pos
     raise FeedError("That change isn't possible: check the action and give its value.")
 
 
+def build_checks_tool(ctx: TurnContext) -> Any:
+    @tool
+    def calendar_check(turn: str = "") -> str:
+        """The morning look at the user's calendar: a message about upcoming
+        events worth preparing for. It is off until the user asks for it.
+
+        Args:
+            turn: "on" or "off", when the user asks. Empty only shows which.
+        """
+        turn = turn.strip().lower()
+        if turn not in ("", "on", "off"):
+            return "Give on or off."
+        if turn and ctx.untrusted:
+            return ("Not allowed in a turn that read email, calendar, Drive, news or web content. Ask "
+                    "the user to repeat the request in a new message.")
+        try:
+            on = ctx.checks.get(ctx.user_id)
+            if turn:
+                on = on | {checks.CALENDAR} if turn == "on" else on - {checks.CALENDAR}
+                ctx.checks.put(ctx.user_id, on)
+                ctx.actions.append("calendar_check")
+        except Exception:  # noqa: BLE001
+            logger.warning("Reading or saving the checks failed", exc_info=True)
+            return "The setting is unavailable right now; nothing was changed."
+        return f"The morning calendar check is {'on' if checks.CALENDAR in on else 'off'}."
+
+    return calendar_check
+
+
 def build_news_tools(ctx: TurnContext) -> list[Any]:
     def _guard(fn: Callable[[], str]) -> str:
         try:
@@ -361,6 +393,9 @@ def build_news_tools(ctx: TurnContext) -> list[Any]:
         be one of the sites, not a topic."""
         def run() -> str:
             s = ctx.news.get(ctx.user_id)
+            if not s.topics:
+                return ("The user follows no topics yet, so no digest is sent. Offer to add the subjects they "
+                        "care about with news_change.")
             lines = [f"Digest: {'on' if s.enabled else 'off'}. Week in review: {s.recap_day or 'off'}. "
                      "Topics, broadest first:"]
             for n, t in enumerate(s.topics, 1):
@@ -429,6 +464,8 @@ def build_news_tools(ctx: TurnContext) -> list[Any]:
         def run() -> str:
             ctx.untrusted = True
             s = ctx.news.get(ctx.user_id)
+            if not s.topics:
+                return "The user follows no news topics yet. Use web_search, and offer to add topics."
             one = s.find(about) if about.strip() else None
             items, _ = fetch_all([one] if one else s.topics, ctx.now)
             ctx.actions.append("news_latest")

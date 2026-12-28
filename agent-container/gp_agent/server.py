@@ -14,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Optional
 
 from .bedrock import StrandsAgent
+from .checks import CheckStore
 from .config import (
     DEFAULT_MODEL_ID,
     DEFAULT_PORT,
@@ -58,6 +59,7 @@ def get_runtime() -> AgentRuntime:
             google=_google_auth(),
             state=StateStore.from_env(),
             news_store=NewsStore.from_env(),
+            check_store=CheckStore.from_env(),
         )
     return _runtime
 

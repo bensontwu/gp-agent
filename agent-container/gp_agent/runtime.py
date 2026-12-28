@@ -47,7 +47,7 @@ from .persona_mode import (
     detect_mode_command,
     mode_change_note,
 )
-from . import calendar_check, news, recap
+from . import calendar_check, checks, news, recap
 from .scheduling import ReminderScheduler, build_cron_nudge_prompt, interpret_cron_response
 from .google import OutgoingEmail
 from .tools import APPROVE, Permissions, TurnContext, build_tools
@@ -108,6 +108,7 @@ class AgentRuntime:
         google: Any = None,
         state: Any = None,
         news_store: Any = None,
+        check_store: Any = None,
     ) -> None:
         self._memory = memory
         self._agent = agent
@@ -124,6 +125,7 @@ class AgentRuntime:
         self._google = google
         self._state = state
         self._news = news_store
+        self._checks = check_store
 
     def handle_invocation(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Run one turn and return a response envelope.
@@ -205,6 +207,7 @@ class AgentRuntime:
                     google=self._google,
                     state=self._state,
                     news=self._news,
+                    checks=self._checks,
                     write=self._writer(mode, now),
                 )
                 history = self._memory.recent_turns(user_id, session_id, self._history_turns)
@@ -289,11 +292,13 @@ class AgentRuntime:
         """The morning calendar check (see :mod:`gp_agent.calendar_check`)."""
         from .google import GoogleApi, NotConnected
 
-        if self._google is None or self._state is None:
+        if self._google is None or self._state is None or self._checks is None:
             return self._daily_result(calendar_check.TASK_TYPE, "")
         now = datetime.now(self._tz)
         today = now.date().isoformat()
         try:
+            if checks.CALENDAR not in self._checks.get(user_id):
+                return self._daily_result(calendar_check.TASK_TYPE, "")
             record = self._state.get_daily("calcheck", user_id)
             if record["date"] == today:
                 # A retry (the first try's message may not have been queued).

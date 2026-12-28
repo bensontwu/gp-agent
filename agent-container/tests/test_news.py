@@ -26,9 +26,23 @@ def _items(*names):
     return [Item(f"Site {n}", f"Title {n}", f"https://{n}.example/x", "text", NOW) for n in names]
 
 
+def _followed():
+    """Settings of a user who follows four topics."""
+    def topic(name, *sites, prefer=""):
+        return {"name": name, "focus": "", "search": not sites,
+                "sites": [{"name": n, "url": f"https://{host}/rss", "preferred": n == prefer} for n, host in sites]}
+    bbc, npr = ("BBC", "feeds.bbci.co.uk"), ("NPR", "feeds.npr.org")
+    guardian, times = ("The Guardian", "www.theguardian.com"), ("New York Times", "rss.nytimes.com")
+    return NewsSettings(topics=[
+        topic("World news", bbc, guardian, prefer="BBC"), topic("US news", npr, times, guardian),
+        topic("Technology news", bbc, npr, ("Ars Technica", "feeds.arstechnica.com")),
+        topic("Springfield news", ("Springfield Post", "post.example"), ("Channel 5", "five.example"),
+              prefer="Springfield Post")])
+
+
 class FakeNews:
     def __init__(self, settings=None):
-        self.settings = settings or NewsSettings()
+        self.settings = settings or _followed()
 
     def get(self, user_id):
         return NewsSettings(**json.loads(json.dumps(vars(self.settings))))
@@ -176,10 +190,15 @@ def test_known_paywalls():
     assert not walled("https://feeds.bbci.co.uk/x", "https://www.bbc.co.uk/a")
 
 
-def test_default_preferences():
-    preferred = {t["name"]: [s["name"] for s in t["sites"] if s["preferred"]] for t in news.default_topics()}
-    assert preferred["World news"] == ["BBC"]
-    assert preferred["San Francisco Bay Area news"] == ["San Francisco Chronicle"]
+def test_a_new_user_starts_with_no_topics_and_gets_no_digest(monkeypatch):
+    monkeypatch.setattr(news, "fetch_all", lambda topics, now: pytest.fail("nothing to fetch"))
+    store, agent = FakeNews(NewsSettings()), FakeAgent()
+    out = _rt(agent, store).handle_invocation(PAYLOAD)
+    assert out["ok"] and out["text"] == "" and not agent.reminder_calls
+    results, _ = _chat(store, ("news_settings", {}), ("news_latest", {}))
+    assert "no topics yet" in results[0] and "no news topics yet" in results[1]
+    _chat(store, {"action": "add_topic", "topic": "Chess"})
+    assert [t["name"] for t in store.settings.topics] == ["Chess"]
 
 
 def test_story_that_did_not_fit_in_a_broad_topic_moves_to_the_next():
@@ -282,7 +301,7 @@ def test_managing_topics(monkeypatch):
     store = FakeNews()
     _, notices = _chat(
         store, {"action": "add_topic", "topic": "Formula 1"}, {"action": "add_topic", "topic": "Europe", "position": 2},
-        {"action": "remove_topic", "topic": "bay area"}, {"action": "rename_topic", "topic": "US news", "value": "America"},
+        {"action": "remove_topic", "topic": "springfield"}, {"action": "rename_topic", "topic": "US news", "value": "America"},
         {"action": "set_focus", "topic": "technology", "value": "mostly AI, no crypto"},
         {"action": "add_site", "topic": "Technology news", "value": "wired.example"},
         {"action": "remove_site", "topic": "Technology news", "value": "npr"},
@@ -290,8 +309,7 @@ def test_managing_topics(monkeypatch):
     topics = store.settings.topics
     assert [t["name"] for t in topics] == ["Formula 1", "World news", "Europe", "America", "Technology news"]
     assert topics[-1]["focus"] == "mostly AI, no crypto"
-    assert [x["name"] for x in topics[-1]["sites"]] == ["BBC", "The Guardian", "New York Times", "Wall Street Journal",
-                                                       "MIT Technology Review", "Ars Technica", "Wired"]
+    assert [x["name"] for x in topics[-1]["sites"]] == ["BBC", "Ars Technica", "Wired"]
     assert len(notices) == 8 and notices[0] == "📰 News updated: added Formula 1 (number 5 of 5)"
     _chat(store, {"action": "prefer_site", "topic": "World news", "value": "guardian"},
           {"action": "unprefer_site", "topic": "World news", "value": "BBC"},
@@ -311,7 +329,7 @@ def test_managing_topics(monkeypatch):
 def test_bad_changes_save_nothing(change, reply):
     store = FakeNews()
     results, notices = _chat(store, change)
-    assert results[0].startswith(reply) and not notices and store.settings == NewsSettings()
+    assert results[0].startswith(reply) and not notices and store.settings == _followed()
 
 
 def test_topic_limit():
@@ -329,7 +347,7 @@ def test_news_text_cannot_change_the_settings(monkeypatch):
 
 def test_settings_list_every_topic():
     results, _ = _chat(FakeNews(), {"action": "add_topic", "topic": "Chess"}, ("news_settings", {}))
-    assert "4. San Francisco Bay Area news | San Francisco Chronicle (preferred), KQED" in results[1]
+    assert "4. Springfield news | Springfield Post (preferred), Channel 5" in results[1]
 
 
 def test_store_round_trip():
@@ -343,8 +361,8 @@ def test_store_round_trip():
             self.item["news"] = ExpressionAttributeValues[":n"]
     store = news.NewsStore(Table())
     assert store.get("owner") == NewsSettings()
-    store.put("owner", NewsSettings(enabled=False, topics=[]))
-    assert store.get("owner") == NewsSettings(enabled=False, topics=[])
+    store.put("owner", NewsSettings(enabled=False, topics=_topics("A")))
+    assert store.get("owner") == NewsSettings(enabled=False, topics=_topics("A"))
 
 
 def test_server_builds_the_google_connector(monkeypatch):
@@ -361,12 +379,12 @@ def test_server_builds_the_google_connector(monkeypatch):
 
 
 def test_find_site_by_name_or_address():
-    topics = {t["name"]: t for t in news.default_topics()}
+    topics = {t["name"]: t for t in _followed().topics}
     name = lambda topic, value: (news.find_site(topics[topic], value) or {}).get("name")
     for value in ("New York Times", "nytimes.com", "https://www.nytimes.com/"):
         assert name("US news", value) == "New York Times"
     assert name("World news", "bbc.com") == "BBC" and name("World news", "theguardian.com") == "The Guardian"
-    assert name("San Francisco Bay Area news", "sfchronicle.com") == "San Francisco Chronicle"
+    assert name("Springfield news", "post.example") == "Springfield Post"
     assert name("World news", "wsj.com") is None and name("World news", "") is None
 
 
@@ -374,18 +392,18 @@ def test_preferring_a_followed_site_does_not_add_it_twice():
     store = FakeNews()
     results, _ = _chat(store, {"action": "prefer_site", "topic": "US news", "value": "nytimes.com"},
                        {"action": "add_site", "topic": "US news", "value": "nytimes.com"},
-                       {"action": "remove_topic", "topic": "Mission Local"})
-    assert len(store.settings.topics[1]["sites"]) == 4 and store.settings.topics[1]["sites"][1]["preferred"]
+                       {"action": "remove_topic", "topic": "Channel 5"})
+    assert len(store.settings.topics[1]["sites"]) == 3 and store.settings.topics[1]["sites"][1]["preferred"]
     assert "already includes" in results[1] and "not a topic" in results[2]
 
 
 def test_trusted_newsrooms_come_first():
-    trusted = lambda source, link, site="https://www.bing.com/news": news._trusted(site, Item(source, "t", link, "", NOW))
+    trusted = lambda source, link, url="https://www.bing.com/news", name=news.SEARCH_SOURCE: news._trusted(
+        {"name": name, "url": url}, Item(source, "t", link, "", NOW))
     assert trusted("BBC", "https://www.bbc.co.uk/a") and trusted("Reuters on MSN", "https://www.msn.com/a")
     assert trusted("x", "https://news.google.com/a", news.SITE_SEARCH_URL + "apnews.com")
     assert not trusted("TechCrunch", "https://techcrunch.com/a") and not trusted("x", "https://notbbc.com/a")
-    assert all(trusted(s["name"], "https://unknown.example/a", s["url"])
-               for t in news.default_topics() for s in t["sites"])
+    assert trusted("My town blog", "https://town.example/a", "https://town.example/rss", "My town blog")  # they chose it
     a, b, c = _items("a", "b", "c")
     good = Item(**{**vars(c), "trusted": True, "paywalled": True})
     assert news.Story("s", [0], [a, good]).best is good

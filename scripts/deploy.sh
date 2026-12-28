@@ -82,7 +82,17 @@ PLATFORM="linux/arm64"
 MODEL_ID="${MODEL_ID:-us.anthropic.claude-haiku-4-5-20251001-v1:0}"
 # AgentCore Memory overrides accept Amazon Nova models (not Anthropic/Meta).
 MEMORY_MODEL_ID="${MEMORY_MODEL_ID:-us.amazon.nova-2-lite-v1:0}"
-USER_TIMEZONE="${USER_TIMEZONE:-America/Los_Angeles}"
+if [[ -z "${USER_TIMEZONE:-}" ]]; then
+  log "USER_TIMEZONE is not set in .env: Andy will use UTC."
+  USER_TIMEZONE=UTC
+fi
+# "8:05" as a daily EventBridge schedule.
+daily_cron() {
+  [[ "$2" =~ ^([01]?[0-9]|2[0-3]):([0-5][0-9])$ ]] || fail "Configuration" "$1 must be a time such as 8:05, not '$2'."
+  printf 'cron(%d %d * * ? *)' "$((10#${BASH_REMATCH[2]}))" "$((10#${BASH_REMATCH[1]}))"
+}
+CALENDAR_CHECK_CRON="$(daily_cron CALENDAR_CHECK_TIME "${CALENDAR_CHECK_TIME:-8:00}")"
+NEWS_DIGEST_CRON="$(daily_cron NEWS_DIGEST_TIME "${NEWS_DIGEST_TIME:-8:05}")"
 MEMORY_RECORD_EXPIRY_DAYS="${MEMORY_RECORD_EXPIRY_DAYS:-365}"
 EVENT_EXPIRY_DAYS="${EVENT_EXPIRY_DAYS:-30}"
 MONTHLY_BUDGET_LIMIT="${MONTHLY_BUDGET_LIMIT:-25}"
@@ -330,6 +340,8 @@ stage_deploy_stack() {
       "ModelId=${MODEL_ID}" \
       "MemoryModelId=${MEMORY_MODEL_ID}" \
       "UserTimezone=${USER_TIMEZONE}" \
+      "CalendarCheckTime=${CALENDAR_CHECK_CRON}" \
+      "NewsDigestTime=${NEWS_DIGEST_CRON}" \
       "MemoryRecordExpiryDays=${MEMORY_RECORD_EXPIRY_DAYS}" \
       "EventExpiryDays=${EVENT_EXPIRY_DAYS}" \
       "MonthlyBudgetLimit=${MONTHLY_BUDGET_LIMIT}" \

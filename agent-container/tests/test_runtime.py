@@ -105,6 +105,7 @@ def _runtime(memory=None, agent=None, scheduler=None):
         base_persona="PERSONA",
         model_id="model-x",
         scheduler=scheduler,
+        timezone_name="America/Los_Angeles",
     )
 
 

@@ -35,7 +35,7 @@ REPEAT_GAP_DAYS = 3
 SIGN_IN_AGAIN = "sign-in"  # state key: when we last said Google needs sign-in
 SIGN_IN_GAP_DAYS = 7
 SIGN_IN_MESSAGE = (
-    "I couldn't check your calendar this morning because your Google sign-in has expired. "
+    "I couldn't check your calendar this morning because I'm not signed in to your Google account. "
     "Ask me what's on your calendar and I'll send you a fresh sign-in link."
 )
 

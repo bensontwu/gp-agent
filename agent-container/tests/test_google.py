@@ -84,9 +84,21 @@ def fake_api(monkeypatch):
     monkeypatch.setattr(google_mod, "GoogleApi", FakeApi)
 
 
-def _rt(agent, memory=None, auth=None, state=None):
+class FakeChecks:
+    def __init__(self, *on):
+        self.on = set(on)
+
+    def get(self, user_id):
+        return set(self.on)
+
+    def put(self, user_id, on):
+        self.on = on
+
+
+def _rt(agent, memory=None, auth=None, state=None, checks=None):
     return AgentRuntime(memory=memory or FakeMemory(), agent=agent, base_persona="P", model_id="m",
-                        google=auth or FakeAuth(), state=state or StateStore(FakeTable()))
+                        google=auth or FakeAuth(), state=state or StateStore(FakeTable()),
+                        check_store=checks or FakeChecks("calendar"), timezone_name="America/Los_Angeles")
 
 
 def test_not_connected_appends_the_link_verbatim():
@@ -122,7 +134,7 @@ def test_reading_mail_is_untrusted_masked_and_cannot_plant_memories():
 def test_send_waits_for_approval_then_sends_exactly_what_was_shown():
     state = StateStore(FakeTable())
     agent = FakeAgent(reply="Here it is.", tool_calls=[("gmail_send", {
-        "to": "bob@example.com", "subject": "Lunch", "body": "Friday works!\n— Benson",
+        "to": "bob@example.com", "subject": "Lunch", "body": "Friday works!\n— Alex",
         "reply_to_message_id": "m1abcdef"})])
     rt = _rt(agent, state=state)
     out = rt.handle_invocation({"user_id": "owner", "message": "reply yes to bob"})
@@ -140,7 +152,7 @@ def test_send_waits_for_approval_then_sends_exactly_what_was_shown():
     assert later.chat_calls == []  # the model is not involved in approving
     assert done["text"].startswith("✅ Sent to bob@example.com")
     sent = FakeApi.sent[0]
-    assert sent.body == "Friday works!\n— Benson" and sent.thread_id == "t1" and sent.in_reply_to == "<x@example.com>"
+    assert sent.body == "Friday works!\n— Alex" and sent.thread_id == "t1" and sent.in_reply_to == "<x@example.com>"
     # Only once.
     assert "no longer waiting" in react(rt, out)["text"] and len(FakeApi.sent) == 1
 

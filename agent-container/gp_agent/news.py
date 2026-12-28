@@ -68,7 +68,8 @@ PAYWALLED = ("nytimes.com", "sfchronicle.com", "sfstandard.com", "theverge.com",
              "newyorker.com", "latimes.com", "mercurynews.com", "bostonglobe.com", "theinformation.com")
 
 
-# Newsrooms with their own reporters and corrections. Their coverage counts first
+# Newsrooms with their own reporters and corrections. Their coverage, and that of
+# the sites a user adds to a topic, counts first
 # and their article is linked first; other sites fill in what they don't cover.
 TRUSTED = {
     "BBC": "bbc.co.uk bbc.com", "The Guardian": "theguardian.com", "New York Times": "nytimes.com",
@@ -82,50 +83,14 @@ TRUSTED = {
     "The Athletic": "theathletic.com", "ESPN": "espn.com", "Sky News": "news.sky.com",
     "Sky Sports": "skysports.com", "BBC Sport": "bbc.com", "Ars Technica": "arstechnica.com",
     "MIT Technology Review": "technologyreview.com", "Nature": "nature.com", "Science": "science.org",
-    "San Francisco Chronicle": "sfchronicle.com", "KQED": "kqed.org", "Mercury News": "mercurynews.com",
-    "Mission Local": "missionlocal.org", "SFGATE": "sfgate.com", "The San Francisco Standard": "sfstandard.com",
-    "ABC7": "abc7news.com",
 }
 _TRUSTED_HOSTS = tuple(h for hosts in TRUSTED.values() for h in hosts.split())
 _TRUSTED_NAMES = {n.lower().removeprefix("the ") for n in TRUSTED}
 
 
-def new_topic(name: str, *sites: tuple[str, str], prefer: str = "") -> dict[str, Any]:
+def new_topic(name: str) -> dict[str, Any]:
     """``search``: also find news on the topic by searching for its name."""
-    return {"name": name, "focus": "", "search": not sites,
-            "sites": [{"name": n, "url": u, "preferred": n == prefer} for n, u in sites]}
-
-
-# Broadest first: the order decides where a story that fits several topics goes.
-def default_topics() -> list[dict[str, Any]]:
-    return [
-        new_topic("World news",
-                  ("BBC", "https://feeds.bbci.co.uk/news/world/rss.xml"),
-                  ("The Guardian", "https://www.theguardian.com/world/rss"),
-                  ("New York Times", "https://rss.nytimes.com/services/xml/rss/nyt/World.xml"),
-                  ("Al Jazeera", "https://www.aljazeera.com/xml/rss/all.xml"),
-                  ("NPR", "https://feeds.npr.org/1004/rss.xml"), prefer="BBC"),
-        new_topic("US news",
-                  ("NPR", "https://feeds.npr.org/1003/rss.xml"),
-                  ("New York Times", "https://rss.nytimes.com/services/xml/rss/nyt/US.xml"),
-                  ("The Guardian", "https://www.theguardian.com/us-news/rss"),
-                  ("CBS News", "https://www.cbsnews.com/latest/rss/us")),
-        new_topic("Technology news",
-                  ("BBC", "https://feeds.bbci.co.uk/news/technology/rss.xml"),
-                  ("The Guardian", "https://www.theguardian.com/technology/rss"),
-                  ("New York Times", "https://rss.nytimes.com/services/xml/rss/nyt/Technology.xml"),
-                  ("Wall Street Journal", "https://feeds.content.dowjones.io/public/rss/RSSWSJD"),
-                  ("NPR", "https://feeds.npr.org/1019/rss.xml"),
-                  ("MIT Technology Review", "https://www.technologyreview.com/feed/"),
-                  ("Ars Technica", "https://feeds.arstechnica.com/arstechnica/index")),
-        new_topic("San Francisco Bay Area news",
-                  ("San Francisco Chronicle", SITE_SEARCH_URL + "sfchronicle.com"),
-                  ("KQED", "https://ww2.kqed.org/news/feed"),
-                  ("SFGATE", "https://www.sfgate.com/bayarea/feed/Bay-Area-News-429.php"),
-                  ("The San Francisco Standard", "https://sfstandard.com/feed"),
-                  ("Mission Local", "https://missionlocal.org/feed/"),
-                  ("ABC7", "https://abc7news.com/feed/"), prefer="San Francisco Chronicle"),
-    ]
+    return {"name": name, "focus": "", "search": True, "sites": []}
 
 
 class FeedError(Exception):
@@ -139,7 +104,7 @@ class FeedError(Exception):
 class NewsSettings:
     enabled: bool = True
     recap_day: str = "sunday"  # the digest is a week in review that day; "" = never
-    topics: list[dict[str, Any]] = field(default_factory=default_topics)
+    topics: list[dict[str, Any]] = field(default_factory=list)  # broadest first; none until the user adds one
 
     def find(self, name: str) -> Optional[dict[str, Any]]:
         """The topic called ``name`` (or the only one whose name contains it)."""
@@ -366,9 +331,11 @@ def _on(site_url: str, link: str, domains: tuple[str, ...]) -> bool:
     return any(host == d or host.endswith("." + d) for d in domains)
 
 
-def _trusted(site_url: str, item: Item) -> bool:
+def _trusted(site: dict[str, Any], item: Item) -> bool:
+    if site["name"] != SEARCH_SOURCE:  # the user chose it
+        return True
     outlet = item.source.lower().removesuffix(" on msn").removeprefix("the ")  # as news search names them
-    return _on(site_url, item.link, _TRUSTED_HOSTS) or outlet in _TRUSTED_NAMES
+    return _on(site["url"], item.link, _TRUSTED_HOSTS) or outlet in _TRUSTED_NAMES
 
 
 def fetch_all(topics: list[dict[str, Any]], now: datetime) -> tuple[list[Item], set[str]]:
@@ -381,7 +348,7 @@ def fetch_all(topics: list[dict[str, Any]], now: datetime) -> tuple[list[Item], 
             logger.warning("Feed %s skipped: %s", urllib.parse.urlsplit(site["url"]).hostname, exc)
             return None
         fresh = [replace(i, topic=topic, preferred=site.get("preferred", False),
-                         paywalled=_on(site["url"], i.link, PAYWALLED), trusted=_trusted(site["url"], i)) for i in items
+                         paywalled=_on(site["url"], i.link, PAYWALLED), trusted=_trusted(site, i)) for i in items
                  if i.published is None or i.published >= now - timedelta(hours=WINDOW_HOURS)]
         return sorted(fresh, key=_newest, reverse=True)[:PER_FEED]
 
@@ -455,7 +422,7 @@ def build_grouping_prompt(items: list[Item], topics: list[dict[str, Any]], told:
         "- A national story counts as world news only when it matters well beyond that country.\n"
         "- First name the place each story is about. A local topic takes a story only if that place is "
         "inside its area, or the story directly affects people there. Local outlets also carry stories "
-        "from other cities: San Diego and Los Angeles are not in the San Francisco Bay Area.\n"
+        "from other cities: another city in the same state or country is not local.\n"
         "- The user chose every topic, so go through them one by one and look for news on each. For a "
         "narrow topic, smaller news counts: results, plans, people moving, rule changes.\n"
         "- Follow what the user wants or doesn't want within a topic, where given.\n"
