@@ -102,7 +102,7 @@ class _FakeCore:
 
     instances = []
 
-    def __init__(self, *, model, system_prompt, tools, callback_handler, messages=None):
+    def __init__(self, *, model, system_prompt, tools, callback_handler, messages=None, tool_executor=None):
         self.model, self.system_prompt, self.tools = model, system_prompt, tools
         self.messages = messages
         self.callback_handler = callback_handler

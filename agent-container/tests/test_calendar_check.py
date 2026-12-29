@@ -3,14 +3,17 @@
 import importlib.util
 import json
 import sys
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
+from strands.models import Model
 
 import gp_agent.google as google_mod
 from gp_agent import calendar_check as cc
+from gp_agent.bedrock import StrandsAgent
 from gp_agent.checks import CheckStore
 from gp_agent.google import GoogleApi, GoogleError
 from gp_agent.state import StateStore
@@ -188,3 +191,41 @@ def test_event_fields_from_google(monkeypatch):
     monkeypatch.setattr(google_mod, "_request", lambda *a, **k: {"items": [item]})
     event = GoogleApi("t").calendar_events("a", "b")[0]
     assert (event["series"], event["kind"], event["declined"]) == ("r", "birthday", True)
+
+
+def test_two_settings_changed_in_one_reply_are_both_saved():
+    class SlowChecks(FakeChecks):
+        def get(self, user_id):
+            on = super().get(user_id)
+            time.sleep(0.02)
+            return on
+
+    class TwoCalls(Model):
+        replies = 0
+
+        def update_config(self, **config):
+            pass
+
+        def get_config(self):
+            return {}
+
+        async def structured_output(self, *args, **kwargs):
+            yield {}
+
+        async def stream(self, *args, **kwargs):
+            self.replies += 1
+            yield {"messageStart": {"role": "assistant"}}
+            if self.replies > 1:
+                yield {"contentBlockDelta": {"delta": {"text": "Done."}}}
+                yield {"contentBlockStop": {}}
+                yield {"messageStop": {"stopReason": "end_turn"}}
+                return
+            for check in ("calendar", "email"):
+                yield {"contentBlockStart": {"start": {"toolUse": {"toolUseId": check, "name": "morning_check"}}}}
+                yield {"contentBlockDelta": {"delta": {"toolUse": {"input": json.dumps({"check": check, "turn": "on"})}}}}
+                yield {"contentBlockStop": {}}
+            yield {"messageStop": {"stopReason": "tool_use"}}
+    agent, checks = StrandsAgent("m"), SlowChecks()
+    agent._chat_model = TwoCalls()
+    _rt(agent, checks=checks).handle_invocation({"user_id": "owner", "message": "check both every morning"})
+    assert checks.on == {"calendar", "email"}

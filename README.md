@@ -83,7 +83,10 @@ Andy starts blank: no news topics, no daily messages and no saved facts.
 | Timezone, the times of the daily messages, models, retention, budget | `.env` (see `.env.example`), then deploy |
 | Name, personality and rules | `agent-container/*.md`, then deploy |
 
-News searches use US English editions; a site you add can be in any language.
+News searches use US English editions, and the sites you add must be in English.
+
+Each install is for one person: the daily messages go only to the user id `owner`,
+the one `scripts/signal-allow.sh` uses unless you give another.
 
 ## Test
 

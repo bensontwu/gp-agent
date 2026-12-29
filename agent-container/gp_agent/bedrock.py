@@ -18,6 +18,7 @@ from typing import Any, Optional
 from strands import Agent as StrandsAgentCore
 from strands.models import BedrockModel
 from strands.models.model import CacheConfig
+from strands.tools.executors import SequentialToolExecutor
 
 from .config import CHAT_MAX_TOKENS, REMINDER_MAX_TOKENS
 
@@ -87,6 +88,8 @@ class StrandsAgent:
             system_prompt=system_prompt,
             messages=copy.deepcopy(history),
             tools=tools or [],
+            # One at a time: two changes to the same settings would overwrite each other.
+            tool_executor=SequentialToolExecutor(),
             callback_handler=None,  # no streaming to stdout (could leak content to logs)
         )
         result = agent(build_user_content_blocks(message, images or []))

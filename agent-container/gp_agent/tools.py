@@ -641,7 +641,9 @@ def _event_time(value: dict[str, str], tz: Any) -> tuple[datetime, bool]:
     """A Calendar start/end as naive local time; bool = all-day."""
     if value.get("date"):
         return datetime.fromisoformat(value["date"]), True
-    return datetime.fromisoformat(value["dateTime"]).astimezone(tz).replace(tzinfo=None), False
+    when = datetime.fromisoformat(value["dateTime"])
+    # Without an offset it is local already; astimezone would take the server's zone.
+    return (when.astimezone(tz) if when.tzinfo else when).replace(tzinfo=None), False
 
 
 def _when_text(start: datetime, end: datetime, all_day: bool) -> str:

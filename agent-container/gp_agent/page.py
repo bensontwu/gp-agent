@@ -12,6 +12,7 @@ known, since opening one can unsubscribe, sign in or confirm something.
 from __future__ import annotations
 
 import html
+import http.client
 import json
 import logging
 import re
@@ -28,12 +29,13 @@ PAGES_PER_TURN = 3
 MAX_PAGE_BYTES = 3_000_000
 MAX_CHARS = 15_000
 MAX_PAGE_LINKS = 15
-MIN_CHARS = 200  # less than this is a menu or a "turn on JavaScript" notice
+MIN_CHARS = 200  # less than this is probably not the whole page
 MIN_PREVIEW_CHARS = 40
 TIMEOUT_SECONDS = 10
 KEPT_LINKS = 100  # remembered between messages, so "open the second one" works
 _URL_RE = re.compile(r"https?://[^\s<>\"'\\]+")
 _LOGIN_RE = re.compile(r"/(login|signin|sign-in)\b", re.IGNORECASE)
+_SCRIPT_RE = re.compile(r"(enable|turn on|activate|requires?) javascript", re.IGNORECASE)
 _DATA_RE = re.compile(rb"<script[^>]*application/ld\+json[^>]*>(.*?)</script>", re.DOTALL | re.IGNORECASE)
 _MARKDOWN_LINK_RE = re.compile(r"\[([^\[\]]*)\]\(([^()\s]*(?:\([^()\s]*\)[^()\s]*)*)\)")
 
@@ -59,9 +61,9 @@ def links_in(text: str) -> list[str]:
     return [url[:-1] if url.endswith(")") and "(" not in url else url for url in _URL_RE.findall(text)]
 
 
-def note_links(state: Any, user_id: str, links: Iterable[str]) -> None:
-    """Remember links Andy was shown, newest first."""
-    if state is None:
+def note_links(state: Any, user_id: str, links: list[str]) -> None:
+    """Remember links Andy was given, newest first."""
+    if state is None or not links:
         return
     try:
         old = state.get_daily("links", user_id).get("links", [])
@@ -95,7 +97,7 @@ def _download(url: str) -> tuple[str, bytes]:
         if exc.code in (401, 402, 403, 429, 451):
             raise PageError(f"{host} doesn't let automated readers in.") from None
         raise PageError(f"{host} answered with error {exc.code}.") from None
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, http.client.HTTPException) as exc:
         raise PageError(f"{host} didn't respond properly ({type(exc).__name__}).") from None
 
 
@@ -152,9 +154,12 @@ def extract(url: str, data: bytes) -> Page:
     if len(text) < MIN_CHARS:
         # Social media: a public post still has the preview that apps show for a link.
         preview = " ".join((getattr(metadata, "description", None) or "").split())
-        if len(preview) < MIN_PREVIEW_CHARS:
+        if len(preview) >= MIN_PREVIEW_CHARS:
+            text = f"[Only this short preview is readable, not the whole page.]\n{preview[:MAX_CHARS]}\n{text.strip()}"
+        elif text.strip() and not _SCRIPT_RE.search(text):
+            text = f"[Only this could be read; the page may hold more.]\n{text.strip()}"
+        else:
             raise PageError("That page has no readable text without a full browser.")
-        text = f"[Only this short preview is readable, not the whole page.]\n{preview[:MAX_CHARS]}\n{text.strip()}"
     title = " ".join((getattr(metadata, "title", None) or "").split())[:200]
     return Page(url, title, text, [(words, link) for link, words in links.items() if len(link) <= 500][:MAX_PAGE_LINKS])
 

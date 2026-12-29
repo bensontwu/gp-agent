@@ -214,9 +214,8 @@ class AgentRuntime:
                     write=self._writer(now),
                 )
                 history = self._memory.recent_turns(user_id, session_id, self._history_turns)
-                # Links the user sent, not those in Andy's replies: he could have made one up.
-                ctx.links = links_in("\n".join([message, *(
-                    block.get("text", "") for m in history if m["role"] == "user" for block in m["content"])]))
+                # From the message itself: the history also holds text that Andy wrote.
+                ctx.show_links(links_in(message))
                 response_text = self._agent.chat(
                     system_prompt=system_prompt,
                     history=history,
