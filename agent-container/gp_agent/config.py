@@ -21,7 +21,7 @@ USER_TIMEZONE_ENV = "USER_TIMEZONE"
 DEFAULT_MODEL_ID = "us.anthropic.claude-haiku-4-5-20251001-v1:0"
 DEFAULT_PROMPT_CACHE = True
 # The owner's IANA timezone: reminders and "now" are local wall-clock times.
-DEFAULT_TIMEZONE = "America/Los_Angeles"
+DEFAULT_TIMEZONE = "UTC"
 
 # --- Conversation -----------------------------------------------------------------
 # Earlier turns of the current session replayed to the model (one turn = the
@@ -29,7 +29,7 @@ DEFAULT_TIMEZONE = "America/Los_Angeles"
 HISTORY_TURNS = 10
 # Room for long replies (and for models whose thinking counts toward max tokens).
 CHAT_MAX_TOKENS = 8192
-REMINDER_MAX_TOKENS = 2048
+REMINDER_MAX_TOKENS = 8192  # a news recap sorts up to a month of stories in one reply
 
 # --- Memory retrieval / assembly bounds ---------------------------------------
 MAX_MEMORIES_IN_CONTEXT = 50

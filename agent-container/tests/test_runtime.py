@@ -105,6 +105,7 @@ def _runtime(memory=None, agent=None, scheduler=None):
         base_persona="PERSONA",
         model_id="model-x",
         scheduler=scheduler,
+        timezone_name="America/Los_Angeles",
     )
 
 
@@ -130,7 +131,8 @@ def test_full_turn_retrieves_loads_history_and_persists_raw_message():
     assert call["message"].startswith("What's my dog's name?")
     assert "America/Los_Angeles" in call["message"]
     assert set(call["tools"]) == {"schedule_reminder", "list_reminders", "cancel_reminder",
-                                  "remember", "search_memories", "forget_memory", "vault_items"}
+                                  "remember", "search_memories", "forget_memory", "vault_items",
+                                  "web_search", "read_page"}
     # The original message (without the time context) is what gets persisted.
     _, session, messages = memory.persisted[0]
     assert session == "s1"

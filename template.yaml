@@ -15,11 +15,35 @@ Parameters:
 
   UserTimezone:
     Type: String
-    Default: America/Los_Angeles
+    Default: UTC
     AllowedPattern: '^[A-Za-z]+(/[A-Za-z0-9_+-]+){0,2}$|^UTC$'
     Description: >
       The owner's IANA timezone. Andy is told the local time each turn and
       reminders are scheduled in it (daylight saving handled by EventBridge).
+
+  CalendarCheckTime:
+    Type: String
+    Default: cron(0 8 * * ? *)
+    AllowedPattern: '^cron\(.+\)$'
+    Description: >
+      When the calendar check runs, in UserTimezone. It does nothing for a user
+      who hasn't turned it on in the chat.
+
+  EmailCheckTime:
+    Type: String
+    Default: cron(10 8 * * ? *)
+    AllowedPattern: '^cron\(.+\)$'
+    Description: >
+      When the email check runs, in UserTimezone. It does nothing for a user
+      who hasn't turned it on in the chat.
+
+  NewsDigestTime:
+    Type: String
+    Default: cron(5 8 * * ? *)
+    AllowedPattern: '^cron\(.+\)$'
+    Description: >
+      When the news digest runs, in UserTimezone. It does nothing for a user
+      without news topics.
 
   MemoryModelId:
     Type: String
@@ -175,6 +199,16 @@ Resources:
                 Resource:
                   - 'arn:aws:bedrock:*::foundation-model/*'
                   - !Sub 'arn:aws:bedrock:*:${AWS::AccountId}:inference-profile/*'
+        # Web search is an AWS-managed tool (account id "aws"), not a resource
+        # in this account. Queries stay inside AWS.
+        - PolicyName: AgentCoreWebSearch
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: InvokeWebSearch
+                Effect: Allow
+                Action: bedrock-agentcore:InvokeWebSearch
+                Resource: !Sub 'arn:aws:bedrock-agentcore:${AWS::Region}:aws:tool/web-search.v1'
         - PolicyName: AgentCoreMemoryDataPlane
           PolicyDocument:
             Version: '2012-10-17'
@@ -924,6 +958,62 @@ Resources:
     Type: AWS::Scheduler::ScheduleGroup
     Properties:
       Name: !Sub '${AWS::StackName}-cron'
+
+  # The morning calendar check (gp_agent/calendar_check.py): messages the owner
+  # only when an upcoming event needs preparing for.
+  CalendarCheckSchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: !Sub '${AWS::StackName}-calendar-check'
+      GroupName: !Ref CronSchedulerGroup
+      ScheduleExpression: !Ref CalendarCheckTime
+      ScheduleExpressionTimezone: !Ref UserTimezone
+      FlexibleTimeWindow:
+        Mode: 'OFF'
+      Target:
+        Arn: !GetAtt CronLambda.Arn
+        RoleArn: !GetAtt CronSchedulerRole.Arn
+        Input: '{"user_ids": ["owner"], "task_type": "calendar-check"}'
+        RetryPolicy:
+          MaximumRetryAttempts: 3
+          MaximumEventAgeInSeconds: 3600
+
+  # The morning email check (gp_agent/email_check.py): unanswered questions,
+  # promises the owner made, and answers the owner is owed.
+  EmailCheckSchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: !Sub '${AWS::StackName}-email-check'
+      GroupName: !Ref CronSchedulerGroup
+      ScheduleExpression: !Ref EmailCheckTime
+      ScheduleExpressionTimezone: !Ref UserTimezone
+      FlexibleTimeWindow:
+        Mode: 'OFF'
+      Target:
+        Arn: !GetAtt CronLambda.Arn
+        RoleArn: !GetAtt CronSchedulerRole.Arn
+        Input: '{"user_ids": ["owner"], "task_type": "email-check"}'
+        RetryPolicy:
+          MaximumRetryAttempts: 3
+          MaximumEventAgeInSeconds: 3600
+
+  # The morning news digest (gp_agent/news.py), just after the calendar check.
+  NewsDigestSchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: !Sub '${AWS::StackName}-news-digest'
+      GroupName: !Ref CronSchedulerGroup
+      ScheduleExpression: !Ref NewsDigestTime
+      ScheduleExpressionTimezone: !Ref UserTimezone
+      FlexibleTimeWindow:
+        Mode: 'OFF'
+      Target:
+        Arn: !GetAtt CronLambda.Arn
+        RoleArn: !GetAtt CronSchedulerRole.Arn
+        Input: '{"user_ids": ["owner"], "task_type": "news-digest"}'
+        RetryPolicy:
+          MaximumRetryAttempts: 3
+          MaximumEventAgeInSeconds: 3600
 
   # Assumed by EventBridge Scheduler to invoke the cron Lambda.
   CronSchedulerRole:
@@ -1793,8 +1883,9 @@ Resources:
             - {Name: VAULT_STORE_FUNCTION, Value: !Ref VaultStoreFunction}
             - {Name: VAULT_ADMIN_FUNCTION, Value: !Ref VaultAdminFunction}
             - {Name: PENDING_DELETES_FILE, Value: /signal-data/relay-pending-deletes.json}
-          # Only for the pending-deletes file (revealed vault values to delete
-          # after a restart); the relay never touches signal-cli's own files.
+            - {Name: APPROVALS_FILE, Value: /signal-data/relay-approvals.json}
+          # Only for the two files above, which must survive a restart; the relay
+          # never touches signal-cli's own files.
           MountPoints:
             - {SourceVolume: signal-data, ContainerPath: /signal-data}
           LogConfiguration:

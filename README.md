@@ -71,6 +71,23 @@ Then connect Signal (once):
 Set `ALERT_EMAIL` in `.env` and confirm the subscription email to get budget,
 relay-down and Spot-interruption alerts.
 
+## Make it yours
+
+Andy starts blank: no news topics, no daily messages and no saved facts.
+
+| What | Where |
+| --- | --- |
+| News topics, their order, focus and sites, the weekly review day, digest on or off | In the chat: "add Formula 1 to my news" |
+| Morning calendar check and email check, each on or off | In the chat: "check my calendar every morning" |
+| Reminders and saved facts | In the chat |
+| Timezone, the times of the daily messages, models, retention, budget | `.env` (see `.env.example`), then deploy |
+| Name, personality and rules | `agent-container/*.md`, then deploy |
+
+News searches use US English editions, and the sites you add must be in English.
+
+Each install is for one person: the daily messages go only to the user id `owner`,
+the one `scripts/signal-allow.sh` uses unless you give another.
+
 ## Test
 
 ```bash
@@ -95,7 +112,7 @@ pip install websockets && (cd relay && pytest -q)
   encrypted vault before Andy sees them; Andy only gets a placeholder. Values
   come back only through `/vault reveal <label> <PIN>` on Signal.
 - Google tokens stay in AgentCore Identity. Email, calendar and Drive content
-  is treated as untrusted, and an email goes out only after you reply ✅.
+  is treated as untrusted, and an email goes out only after you react to it with 👍.
 
 ## License
 

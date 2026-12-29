@@ -18,6 +18,7 @@ from typing import Any, Optional
 from strands import Agent as StrandsAgentCore
 from strands.models import BedrockModel
 from strands.models.model import CacheConfig
+from strands.tools.executors import SequentialToolExecutor
 
 from .config import CHAT_MAX_TOKENS, REMINDER_MAX_TOKENS
 
@@ -70,7 +71,8 @@ class StrandsAgent:
     def __init__(self, model_id: str, *, enable_prompt_cache: bool = True) -> None:
         cache = {"cache_config": CacheConfig(strategy="auto")} if enable_prompt_cache else {}
         self._chat_model = BedrockModel(model_id=model_id, max_tokens=CHAT_MAX_TOKENS, **cache)
-        self._reminder_model = BedrockModel(model_id=model_id, max_tokens=REMINDER_MAX_TOKENS, **cache)
+        # Not cached: each prompt is sent once, so storing it would only cost extra.
+        self._reminder_model = BedrockModel(model_id=model_id, max_tokens=REMINDER_MAX_TOKENS)
 
     def chat(
         self,
@@ -86,6 +88,8 @@ class StrandsAgent:
             system_prompt=system_prompt,
             messages=copy.deepcopy(history),
             tools=tools or [],
+            # One at a time: two changes to the same settings would overwrite each other.
+            tool_executor=SequentialToolExecutor(),
             callback_handler=None,  # no streaming to stdout (could leak content to logs)
         )
         result = agent(build_user_content_blocks(message, images or []))

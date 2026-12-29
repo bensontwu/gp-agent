@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import base64
 import html
+import http.client
 import json
 import logging
 import re
@@ -31,8 +32,10 @@ import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from email.message import EmailMessage
 from email.utils import getaddresses
+from itertools import zip_longest
 from typing import Any, Optional
 
 from gp_privacy.detect import redact_without_vault
@@ -55,6 +58,10 @@ DRIVE = "https://www.googleapis.com/drive/v3/files"
 
 class GoogleError(Exception):
     """A Google API call failed (message is safe to show the model)."""
+
+
+class NoAnswer(GoogleError):
+    """The request went out but no answer came back: it may have been done."""
 
 
 class NotConnected(Exception):
@@ -138,8 +145,10 @@ def _request(method: str, url: str, token: str, *, params=None, body=None, raw: 
         except Exception:  # noqa: BLE001
             pass
         raise GoogleError(f"Google returned {exc.code}: {detail[:200]}") from None
-    except (urllib.error.URLError, TimeoutError) as exc:
-        raise GoogleError(f"Google could not be reached ({type(exc).__name__}).") from None
+    except urllib.error.URLError:  # failed before the request was sent
+        raise GoogleError("Google could not be reached.") from None
+    except (OSError, http.client.HTTPException) as exc:
+        raise NoAnswer(f"Google didn't answer ({type(exc).__name__}).") from None
     if raw:
         return payload
     return json.loads(payload or b"{}")
@@ -182,6 +191,53 @@ class GoogleApi:
             "attachments": _attachment_names(msg.get("payload") or {}),
         }
 
+    def gmail_fetch_matches(self, queries: list[str], per_query: int, limit: int) -> list[dict[str, Any]]:
+        """Full emails matching any of ``queries``, without duplicates.
+
+        Takes from each query in turn, so one broad query can't crowd out the
+        others. An email that can't be read is skipped.
+        """
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            pages = list(pool.map(
+                lambda q: [m["id"] for m in self._get(
+                    f"{GMAIL}/messages", q=q, maxResults=per_query).get("messages", [])],
+                queries,
+            ))
+            ids = list(dict.fromkeys(i for group in zip_longest(*pages) for i in group if i))[:limit]
+
+            def read(mid: str) -> Optional[dict[str, Any]]:
+                try:
+                    return self.gmail_message(mid)
+                except (GoogleError, ValueError) as exc:
+                    logger.warning("Skipped an email while searching: %s", type(exc).__name__)
+                    return None
+
+            emails = [m for m in pool.map(read, ids) if m]
+        if ids and not emails:
+            raise GoogleError("Gmail found matches but they couldn't be read right now.")
+        return emails
+
+    def gmail_threads(self, queries: tuple[str, ...], per_query: int) -> list[dict[str, Any]]:
+        """Whole conversations matching any of ``queries``, messages oldest first."""
+        def read(tid: str) -> dict[str, Any]:
+            messages = []
+            for msg in self._get(f"{GMAIL}/threads/{tid}", format="full").get("messages", []):
+                labels, headers = msg.get("labelIds", []), _headers(msg)
+                if {"DRAFT", "TRASH", "SPAM"} & set(labels):
+                    continue
+                messages.append({
+                    "id": msg["id"], "mine": "SENT" in labels, "from": headers.get("from", ""),
+                    "to": headers.get("to", ""), "subject": headers.get("subject", ""),
+                    "at": datetime.fromtimestamp(int(msg["internalDate"]) / 1000, timezone.utc),
+                    "bulk": _is_bulk(headers), "body": _body_text(msg.get("payload") or {}),
+                })
+            return {"id": tid, "subject": messages[0]["subject"] if messages else "", "messages": messages}
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            pages = pool.map(lambda q: self._get(f"{GMAIL}/threads", q=q, maxResults=per_query), queries)
+            ids = dict.fromkeys(t["id"] for page in pages for t in page.get("threads", []))
+            return [t for t in pool.map(read, ids) if t["messages"]]
+
     def gmail_create_draft(self, email: "OutgoingEmail") -> str:
         body = {"message": email.to_gmail()}
         return _request("POST", f"{GMAIL}/drafts", self._token, body=body).get("id", "")
@@ -201,9 +257,21 @@ class GoogleApi:
              "end": (e.get("end") or {}).get("dateTime") or (e.get("end") or {}).get("date"),
              "location": e.get("location", ""), "description": (e.get("description") or "")[:500],
              "organizer": (e.get("organizer") or {}).get("email", ""),
-             "attendees": len(e.get("attendees") or [])}
+             "attendees": len(e.get("attendees") or []),
+             "series": e.get("recurringEventId", ""), "kind": e.get("eventType", "default"),
+             "declined": any(a.get("self") and a.get("responseStatus") == "declined"
+                             for a in e.get("attendees") or [])}
             for e in items
         ]
+
+    def calendar_event(self, event_id: str) -> dict[str, Any]:
+        """One event as Google returns it (a recurring one: that occurrence)."""
+        return self._get(f"{CALENDAR}/events/{_safe_id(event_id)}")
+
+    def calendar_patch(self, event_id: str, changes: dict[str, Any]) -> dict[str, Any]:
+        # sendUpdates=none: guests see the change but Google emails no one.
+        url = f"{CALENDAR}/events/{_safe_id(event_id)}?sendUpdates=none"
+        return _request("PATCH", url, self._token, body=changes)
 
     def calendar_insert(self, event: dict[str, Any]) -> dict[str, Any]:
         # sendUpdates=none: Andy's own-calendar events never email anyone.
@@ -334,6 +402,14 @@ def _safe_id(value: str) -> str:
     if not re.fullmatch(r"[A-Za-z0-9_-]{6,200}", value):
         raise GoogleError("That id doesn't look right; use an id from a search result.")
     return value
+
+
+def _is_bulk(headers: dict[str, str]) -> bool:
+    """Newsletters, notifications and other mail no person is waiting on."""
+    return ("list-unsubscribe" in headers or "list-id" in headers
+            or headers.get("precedence", "").lower() in ("bulk", "list", "junk")
+            or headers.get("auto-submitted", "no").lower() != "no"
+            or bool(re.search(r"no-?_?reply|do-?not-?reply|notifications?@", headers.get("from", ""), re.IGNORECASE)))
 
 
 def _headers(msg: dict[str, Any]) -> dict[str, str]:

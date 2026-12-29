@@ -53,7 +53,7 @@ def test_create_schedule_kwargs_payload_targets_cron_lambda():
     assert kwargs["ActionAfterCompletion"] == "DELETE"
     assert kwargs["Target"]["Arn"] == "arn:lambda"
     assert json.loads(kwargs["Target"]["Input"]) == {"user_ids": ["owner"], "task_type": "pay_rent"}
-    assert kwargs["ScheduleExpressionTimezone"] == "America/Los_Angeles"
+    assert kwargs["ScheduleExpressionTimezone"] == "UTC"  # the default
 
 
 @pytest.mark.parametrize(

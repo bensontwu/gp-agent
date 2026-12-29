@@ -102,7 +102,7 @@ class _FakeCore:
 
     instances = []
 
-    def __init__(self, *, model, system_prompt, tools, callback_handler, messages=None):
+    def __init__(self, *, model, system_prompt, tools, callback_handler, messages=None, tool_executor=None):
         self.model, self.system_prompt, self.tools = model, system_prompt, tools
         self.messages = messages
         self.callback_handler = callback_handler
@@ -140,3 +140,6 @@ def test_strands_agent_chat_and_reminder(monkeypatch):
     assert "temperature" not in core.model.get_config()
     assert agent.compose_reminder(system_prompt="S", message="due") == "hi\nthere"
     assert _FakeCore.instances[1].tools == []
+    # Chat rereads its prompt, so it is cached; a one-off prompt isn't worth storing.
+    assert core.model.get_config().get("cache_config")
+    assert not _FakeCore.instances[1].model.get_config().get("cache_config")

@@ -46,7 +46,8 @@ class SignalApi:
         self.timeout = timeout
 
     # -- HTTP ----------------------------------------------------------------
-    def _request(self, method: str, path: str, body: Optional[dict[str, Any]] = None) -> tuple[int, bytes]:
+    def _request(self, method: str, path: str, body: Optional[dict[str, Any]] = None,
+                 timeout: Optional[float] = None) -> tuple[int, bytes]:
         data = json.dumps(body).encode() if body is not None else None
         request = urllib.request.Request(
             self.base_url + path,
@@ -55,7 +56,7 @@ class SignalApi:
             headers={"Content-Type": "application/json"} if data is not None else {},
         )
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:  # nosec B310 (localhost)
+            with urllib.request.urlopen(request, timeout=timeout or self.timeout) as response:  # nosec B310 (localhost)
                 return response.status, response.read()
         except urllib.error.HTTPError as exc:
             # The error body can echo request fields; keep only the status.
@@ -80,10 +81,10 @@ class SignalApi:
         body: dict[str, Any] = {"number": account, "recipients": [recipient], "message": text}
         if styled:
             body["text_mode"] = "styled"
-        _, raw = self._request("POST", "/v2/send", body)
+        _, raw = self._request("POST", "/v2/send", body, timeout=150)  # can take over a minute after a quiet spell
         try:
-            return int(json.loads(raw or b"{}").get("timestamp"))
-        except (ValueError, TypeError, AttributeError):
+            return int(json.loads(raw)[0]["timestamp"])  # a list: one entry per kind of recipient
+        except (ValueError, TypeError, LookupError):
             return None
 
     def remote_delete(self, account: str, recipient: str, timestamp: int) -> None:
@@ -93,7 +94,7 @@ class SignalApi:
 
     def typing(self, account: str, recipient: str) -> None:
         try:
-            self._request("PUT", f"/v1/typing-indicator/{quote(account)}", {"recipient": recipient})
+            self._request("PUT", f"/v1/typing-indicator/{quote(account)}", {"recipient": recipient}, timeout=2)
         except SignalApiError:
             pass  # cosmetic
 

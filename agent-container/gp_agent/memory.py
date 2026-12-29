@@ -354,8 +354,8 @@ class AgentMemory:
                 sensitive).
             extract: ``False`` saves the turn as a blob event: it is still
                 conversation history, but long-term extraction skips it (for
-                turns that read email or documents, which could otherwise
-                plant false memories).
+                turns that read email, documents or web results, which could
+                otherwise plant false memories).
 
         Returns:
             ``True`` when the event was created.
@@ -483,7 +483,11 @@ class AgentMemory:
 
 
 def events_to_messages(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Convert newest-first events into oldest-first alternating messages."""
+    """Convert newest-first events into oldest-first alternating messages.
+
+    What the app showed (role TOOL) goes with the user's message: the model
+    imitates whatever it sees in its own replies.
+    """
     messages: list[dict[str, Any]] = []
     for event in reversed(events):
         for item in event.get("payload") or []:
@@ -492,10 +496,12 @@ def events_to_messages(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 conv = _blob_turn(item["blob"])
             if not conv:
                 continue
-            role = {"USER": "user", "ASSISTANT": "assistant"}.get(str(conv.get("role", "")).upper())
+            role = {"USER": "user", "TOOL": "user", "ASSISTANT": "assistant"}.get(str(conv.get("role", "")).upper())
             text = ((conv.get("content") or {}).get("text") or "").strip()
             if not role or not text:
                 continue
+            if conv["role"] == "TOOL":
+                text = f"[Not from the user: the app showed them this, from a tool you called: {text}]"
             if messages and messages[-1]["role"] == role:
                 messages[-1]["content"][0]["text"] += "\n\n" + text
             else:

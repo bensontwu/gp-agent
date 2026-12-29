@@ -97,6 +97,45 @@ class InboundMessage:
     timestamp: int
 
 
+@dataclass(frozen=True)
+class Reaction:
+    """An allowlisted sender's 👍 or 👎 on a message."""
+
+    user_id: str
+    reply_to: str
+    decision: str  # "approve" or "cancel"
+    target: int  # the Signal timestamp of the message reacted to
+
+
+_DECISIONS = {"👍": "approve", "✅": "approve", "👎": "cancel", "❌": "cancel"}
+
+
+def parse_reaction(event: dict[str, Any], allowlist: Allowlist) -> Optional[Reaction]:
+    """``None`` unless the event is an approving or cancelling reaction."""
+    envelope = event.get("envelope") if isinstance(event, dict) else None
+    data = envelope.get("dataMessage") if isinstance(envelope, dict) else None
+    reaction = data.get("reaction") if isinstance(data, dict) else None
+    if not isinstance(reaction, dict) or data.get("groupInfo") or data.get("groupV2"):
+        return None
+    if reaction.get("isRemove") or reaction.get("remove"):
+        return None
+    # Without skin tone and the emoji-style mark.
+    decision = _DECISIONS.get(re.sub("[\U0001F3FB-\U0001F3FF\uFE0F]", "", str(reaction.get("emoji") or "")))
+    number, uuid = _sender(envelope)
+    user_id = allowlist.user_for(number, uuid)
+    target = reaction.get("targetSentTimestamp")
+    if decision is None or user_id is None or not isinstance(target, int):
+        return None
+    return Reaction(user_id, number or uuid, decision, target)
+
+
+def _sender(envelope: dict[str, Any]) -> tuple[Optional[str], Optional[str]]:
+    """The sender's ``(number, uuid)``."""
+    source = str(envelope.get("source") or "")
+    return (envelope.get("sourceNumber") or (source if E164_RE.match(source) else None),
+            envelope.get("sourceUuid") or (source if UUID_RE.match(source) else None))
+
+
 def parse_envelope(event: dict[str, Any], allowlist: Allowlist) -> tuple[Optional[InboundMessage], str]:
     """Turn one websocket event into an :class:`InboundMessage`.
 
@@ -112,12 +151,7 @@ def parse_envelope(event: dict[str, Any], allowlist: Allowlist) -> tuple[Optiona
         return None, "not-a-data-message"
     if data.get("groupInfo") or data.get("groupV2"):
         return None, "group-message"
-    number = envelope.get("sourceNumber") or (
-        envelope.get("source") if E164_RE.match(str(envelope.get("source") or "")) else None
-    )
-    uuid = envelope.get("sourceUuid") or (
-        envelope.get("source") if UUID_RE.match(str(envelope.get("source") or "")) else None
-    )
+    number, uuid = _sender(envelope)
     user_id = allowlist.user_for(number, uuid)
     if user_id is None:
         return None, f"sender-not-allowed:{sender_key(uuid or number or '')}"
@@ -174,10 +208,18 @@ def build_payload(message: InboundMessage, session_id: str, images: list[dict[st
 
 
 def reply_notices(body: dict[str, Any]) -> list[str]:
-    """Runtime notices (sign-in links, emails awaiting ✅): sent verbatim."""
+    """Runtime notices (sign-in links, emails awaiting 👍): sent verbatim."""
     if not body.get("ok") or not isinstance(body.get("notices"), list):
         return []
     return [str(n).strip() for n in body["notices"][:5] if str(n).strip()]
+
+
+def reply_approval(body: dict[str, Any]) -> tuple[str, str]:
+    """``(approval id, the notice to react to)``, or two empty strings."""
+    approval = body.get("approval") if body.get("ok") else None
+    if not isinstance(approval, dict):
+        return "", ""
+    return str(approval.get("id") or ""), str(approval.get("notice") or "").strip()
 
 
 def reply_text(body: dict[str, Any]) -> str:
