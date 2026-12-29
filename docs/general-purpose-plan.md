@@ -288,9 +288,8 @@ preparing for. Most days it sends nothing. A message containing a link is droppe
 `gp_agent/email_check.py`), once the user turns it on with `morning_check`.
 It reads two weeks of inbox and sent conversations and raises at most three:
 someone waiting for an answer, a promise with no sign it was kept, or an answer
-the owner is still owed. Code
-decides who wrote last and drops bulk mail; the model has no tools. Each
-conversation is raised once, unless it gets a new message.
+the owner is still owed. Code decides who wrote last and drops bulk mail; the
+model has no tools. Each conversation is raised once, unless it gets a new message.
 
 **Morning news digest.** `news-digest` runs at 8:05 local time (`NEWS_DIGEST_TIME`), one
 section per topic. A new user has no topics, and gets no digest until they add one.

@@ -14,13 +14,13 @@ a kind first, so "ordinary" ones and ones too far off are dropped here.
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any, Optional
 
 from .google import untrusted
+from .news import json_array
 
 # The hyphen keeps it apart from reminder labels, which are [a-z0-9_].
 TASK_TYPE = "calendar-check"
@@ -140,12 +140,9 @@ def build_prompt(found: list[Candidate]) -> str:
 
 def parse_reply(text: str, found: list[Candidate]) -> list[tuple[Candidate, str]]:
     """The model's picks. Raises ``ValueError`` when the reply isn't usable."""
-    match = re.search(r"\[.*\]", text or "", re.DOTALL)
-    if not match:
-        raise ValueError("no JSON array in the reply")
     picks: list[tuple[Candidate, str]] = []
     recognized = 0
-    for item in json.loads(match.group(0)):
+    for item in json_array(text):
         event = _find(item.get("event"), found) if isinstance(item, dict) else None
         if event is None:
             continue

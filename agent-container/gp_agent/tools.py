@@ -798,8 +798,8 @@ def build_google_tools(ctx: TurnContext) -> list[Any]:
     @tool
     def gmail_send(to: str, subject: str, body: str, cc: str = "", reply_to_message_id: str = "") -> str:
         """Prepare an email to send. It is NOT sent now: the exact email is
-        shown to the user, and it goes out only if they react to it with 👍. Use only when
-        the user asked you to send an email.
+        shown to the user, and it goes out only if they react to it with 👍. Use
+        only when the user asked you to send an email.
 
         Args:
             to: Comma-separated recipient email addresses.
@@ -904,8 +904,9 @@ def build_google_tools(ctx: TurnContext) -> list[Any]:
                         location: str = "", notes: str = "") -> str:
         """Prepare a change to an existing calendar event: move, rename, or edit
         its place or notes. It is NOT changed now: the exact change is shown to
-        the user, and happens only if they react to it with 👍. For a repeating event it
-        changes that one occurrence. It can't delete events or change guests.
+        the user, and happens only if they react to it with 👍. For a repeating
+        event it changes that one occurrence. It can't delete events or change
+        guests.
 
         Args:
             event_id: The id from calendar_events.

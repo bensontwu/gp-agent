@@ -1,8 +1,9 @@
 """The morning email check: loose ends in the user's own conversations.
 
 Three things only: a person is waiting for the user's answer, the user promised
-something and nothing shows it was done, or the user is still owed an answer. A daily schedule (template.yaml) runs a
-cron turn with :data:`TASK_TYPE`; most days it should say nothing.
+something and nothing shows it was done, or the user is still owed an answer. A
+daily schedule (template.yaml) runs a cron turn with :data:`TASK_TYPE`; most days
+it should say nothing.
 
 Code settles the facts (who wrote last, bulk mail, age, already mentioned); the
 model only judges what matters. It gets no tools here: email is written by other
@@ -11,7 +12,6 @@ people, so all it can do is word a message to the user.
 
 from __future__ import annotations
 
-import json
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -19,6 +19,7 @@ from typing import Any
 
 from .calendar_check import LINK_RE
 from .google import untrusted
+from .news import json_array
 
 TASK_TYPE = "email-check"
 QUERIES = (
@@ -90,11 +91,8 @@ def build_prompt(found: list[Candidate]) -> str:
 
 def parse_reply(text: str, found: list[Candidate]) -> list[tuple[Candidate, str]]:
     """The model's picks. Raises ``ValueError`` when the reply isn't usable."""
-    match = re.search(r"\[.*\]", text or "", re.DOTALL)
-    if not match:
-        raise ValueError("no JSON array in the reply")
     picks: dict[int, str] = {}
-    for item in json.loads(match.group(0)):
+    for item in json_array(text):
         number, message = int(item["thread"]), str(item.get("message") or "").strip()
         if not 1 <= number <= len(found) or item.get("kind") not in found[number - 1].kinds:
             continue

@@ -17,7 +17,7 @@ import logging
 import re
 import urllib.error
 import urllib.parse
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Iterable
 
 from .news import FeedError, check_public_url, public_opener
@@ -47,7 +47,7 @@ class Page:
     url: str
     title: str
     text: str
-    links: list[tuple[str, str]] = field(default_factory=list)  # (words, address)
+    links: list[tuple[str, str]]  # (words, address)
 
 
 def _same(url: str) -> str:
@@ -151,11 +151,11 @@ def extract(url: str, data: bytes) -> Page:
     metadata = trafilatura.extract_metadata(data)
     if len(text) < MIN_CHARS:
         # Social media: a public post still has the preview that apps show for a link.
-        preview = " ".join(((metadata.description if metadata else "") or "").split())
+        preview = " ".join((getattr(metadata, "description", None) or "").split())
         if len(preview) < MIN_PREVIEW_CHARS:
             raise PageError("That page has no readable text without a full browser.")
         text = f"[Only this short preview is readable, not the whole page.]\n{preview[:MAX_CHARS]}\n{text.strip()}"
-    title = " ".join(((metadata.title if metadata else "") or "").split())[:200]
+    title = " ".join((getattr(metadata, "title", None) or "").split())[:200]
     return Page(url, title, text, [(words, link) for link, words in links.items() if len(link) <= 500][:MAX_PAGE_LINKS])
 
 
